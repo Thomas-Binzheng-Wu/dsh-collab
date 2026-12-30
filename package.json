@@ -1,6 +1,6 @@
 {
   "name": "dsh-collab",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "DSH 本机群聊 / 跨会话投递插件：网页群聊 + 可选 Codex / Qwen Code / Antigravity 桥",
   "author": "Thomas-Binzheng-Wu",
   "license": "MIT",

@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.5 — 2026-12-30
+
+- 测试：`test/readme-template-copy.test.mjs` 读取 README 后先把 `\r\n` / `\r` 归一为 `\n` 再查找 PowerShell 代码块并切片，修复 `core.autocrlf=true`（CRLF README）下找不到代码块的假失败；同一回归对 LF 与 CRLF 两种换行的 README/脚本各跑一遍。
+- 测试：12 个测试文件、85 项（readme-template-copy 由 1 项变为 LF/CRLF 2 项）。
+
 ## v0.1.4 — 2026-12-30
 
 - 修复：README 配置模板复制命令的防覆盖判断改用 `Test-Path -LiteralPath`（`DSH_HOME` 路径含 `[102]` 这类方括号时不再被 `Test-Path` 当成通配符，重跑不会覆盖已有的 rooms/codex/qwen/antigravity 四份配置）；新增 `test/readme-template-copy.test.mjs` 回归（Windows PowerShell 5.1，其他平台跳过）。

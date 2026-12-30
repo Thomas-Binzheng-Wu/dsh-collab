@@ -130,7 +130,7 @@ qwen.log / antigravity.log                      桥日志
 npm test
 ```
 
-12 个测试文件、共 **84 项**（plugin / mention / routing / codex / codex-prompt / qwen / antigravity / inbox / inbox-from / inbox-receipt / inbox-receipt-cap / readme-template-copy）。除 `readme-template-copy` 需要 Windows PowerShell 5.1（其他平台自动跳过）外，其余全部使用临时 `DSH_HOME` 与假 runner，不调用真实的 Codex / Qwen / agy，不消耗配额、不碰真实会话。
+12 个测试文件、共 **85 项**（plugin / mention / routing / codex / codex-prompt / qwen / antigravity / inbox / inbox-from / inbox-receipt / inbox-receipt-cap / readme-template-copy）。除 `readme-template-copy`（LF/CRLF 两例）需要 Windows PowerShell 5.1（其他平台自动跳过）外，其余全部使用临时 `DSH_HOME` 与假 runner，不调用真实的 Codex / Qwen / agy，不消耗配额、不碰真实会话。
 
 ## 作者与声明
 
