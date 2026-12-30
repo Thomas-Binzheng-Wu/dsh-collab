@@ -706,6 +706,258 @@ test('升级迁移：旧 work-state/held（无 cycle/cycleSeen）无损读取并
   assert.equal(heldItems().length, 0)
 })
 
+
+test('空闲直投校验 expected：换成员/换线程/未固定会话被改都保留告警，不投新目标；释放核对四者房间', async () => {
+  // A) 空闲 dm-to：发送方 expected 固定 Alice，首 tick 前成员换成 Bob → 不 prompt Bob，保留告警
+  resetAll()
+  writeJson(ROOMS, roomOwneralice())
+  const aMember = { kind: 'session', sessionId: 's-alice', label: 'Alice', cwd: home }
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('de-a1', '空闲直投预期校验', 'owner-to-alice', '主人', iso(), { expected: { room: 'owner-to-alice', account: 'alice', member: aMember } })) + '\n')
+  writeJson(ROOMS, { rooms: [{ id: 'owner-to-alice', name: '私聊', members: [{ kind: 'session', sessionId: 's-bob', label: 'Bob', cwd: home }] }] })
+  await sleep(1800)
+  assert.equal(calls.length, 0, '空闲直投目标变了不能 prompt 新成员')
+  let h = heldItems()
+  assert.equal(h.length, 1)
+  assert.equal(h[0].account, 'alice')
+  assert.equal(h[0].expected.member.sessionId, 's-alice')
+  assert.match(h[0].warning, /目标已变化/)
+
+  // B) Qwen 未固定会话（expected.sessionId 显式 null）在首 tick 前被固定成 other → 不补值、不投 other
+  resetAll()
+  writeJson(ROOMS, { rooms: [{ id: 'owner-to-qwen', name: '私聊', members: [{ kind: 'qwen', alias: '千问', label: '千问', target: 'primary' }] }] })
+  fs.writeFileSync(path.join(dir, 'qwen.json'), JSON.stringify({ enabled: true, targets: { primary: { sessionId: 'other' } } }))
+  const qm = { kind: 'qwen', alias: '千问', label: '千问', target: 'primary', sessionId: null }
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('de-q1', '未固定会话', 'owner-to-qwen', '主人', iso(), { expected: { room: 'owner-to-qwen', account: 'qwen', member: qm } })) + '\n')
+  await sleep(1800)
+  h = heldItems()
+  assert.equal(h.length, 1)
+  assert.equal(h[0].expected.member.sessionId, null, '显式 null 不能被补成当前配置值')
+  assert.match(h[0].warning, /会话已变化/)
+  assert.equal(calls.length, 0)
+  try { fs.unlinkSync(path.join(dir, 'qwen.json')) } catch { }
+
+  // C) Codex 空闲直投：expected T1，首 tick 前 primary 改 T2 → 不调用 runner，保留告警
+  resetAll()
+  const TH1 = '11111111-2222-4333-8444-555555555561'
+  const TH2 = '11111111-2222-4333-8444-555555555562'
+  fs.writeFileSync(path.join(dir, 'codex.json'), JSON.stringify({ enabled: true, targets: { primary: { threadId: TH2, exe: process.execPath } }, allowAgents: false, agentCooldownMs: 0, timeoutMs: 15000, maxChars: 8000 }))
+  writeJson(ROOMS, { rooms: [{ id: 'owner-to-codex', name: '私聊', members: [{ kind: 'codex', alias: 'Coder', label: 'Coder', target: 'primary' }] }] })
+  const cm = { kind: 'codex', alias: 'Coder', label: 'Coder', target: 'primary', threadId: TH1 }
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('de-c1', '旧线程空闲直投', 'owner-to-codex', '主人', iso(), { expected: { room: 'owner-to-codex', account: 'codex', member: cm } })) + '\n')
+  await sleep(1800)
+  h = heldItems()
+  assert.equal(h.length, 1)
+  assert.equal(h[0].expected.member.threadId, TH1)
+  assert.match(h[0].warning, /线程已变化/)
+  assert.equal(calls.length, 0)
+
+  // D) 释放核对 expected.room / item.room / inbox.room / room.id 四者
+  resetAll()
+  writeJson(ROOMS, roomOwneralice())
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: Date.now() - 3000, at: Date.now() - 1000 }) }))
+  const hq = heldItem('hq1', '房间四者不一致', { at: iso(Date.now() - 500), inboxId: 'hq-in1', cycle: 1 })
+  hq.expected = { room: 'owner-to-bob', account: 'alice', member: hq.member }
+  writeJson(HELD, heldDoc([hq], { alice: false }, { alice: 0 }))
+  await sleep(1800)
+  assert.equal(calls.length, 0)
+  const after = heldItems()[0]
+  assert.equal(after.status, 'held')
+  assert.match(after.warning, /房间/)
+})
+
+test('忙碌门禁：取件前 start 仍暂存；释放 sc.create await 期间再 start 不 prompt 且保留原条', async () => {
+  // A) 空闲消息（at 早于 since）在取件前 start → 仍按当前 working 暂存
+  resetAll()
+  writeJson(ROOMS, roomOwneralice())
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('bg-s1', '取件前开始工作-会话', 'owner-to-alice', '主人', iso(Date.now() - 20))) + '\n')
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: Date.now() }) }))
+  await sleep(1800)
+  assert.equal(calls.length, 0)
+  assert.equal(heldItems().length, 1)
+  assert.equal(heldItems()[0].cycle, 1)
+  // B) Codex：空闲消息在取件前 start → 暂存，不调用 mock runner
+  const bridge = await import('../lib/codex-bridge.mjs')
+  const codexCalls = []
+  bridge.setCodexRunner(async () => { codexCalls.push(1); return { stdout: 'Queued message aaaaaaaa-1111-4111-8111-111111111111 for thread 11111111-2222-4333-8444-555555555561' } })
+  resetAll()
+  const TH = '11111111-2222-4333-8444-555555555561'
+  fs.writeFileSync(path.join(dir, 'codex.json'), JSON.stringify({ enabled: true, targets: { primary: { threadId: TH, exe: process.execPath } }, allowAgents: false, agentCooldownMs: 0, timeoutMs: 15000, maxChars: 8000 }))
+  writeJson(ROOMS, { rooms: [{ id: 'owner-to-codex', name: '私聊', members: [{ kind: 'codex', alias: 'Coder', label: 'Coder', target: 'primary' }] }] })
+  const cm = { kind: 'codex', alias: 'Coder', label: 'Coder', target: 'primary', threadId: TH }
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('bg-c1', '取件前开始工作-Codex', 'owner-to-codex', '主人', iso(Date.now() - 20), { expected: { room: 'owner-to-codex', account: 'codex', member: cm } })) + '\n')
+  writeJson(WORK, workDoc({ codex: working('codex', ['id:codex', 'bridge:codex:primary'], { cycle: 1, startedAt: Date.now() }) }))
+  await sleep(1800)
+  assert.equal(codexCalls.length, 0, 'working 时不能调用 codex runner')
+  assert.equal(heldItems().length, 1)
+  // C) 暂存 DM 释放：sc.create await 期间再 start → force 也复查，不 prompt，保留原条
+  resetAll()
+  writeJson(ROOMS, roomOwneralice())
+  const r0 = Date.now() - 100
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: r0 }) }))
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('bg-r1', '释放中途开始工作', 'owner-to-alice', '主人', iso())) + '\n')
+  await sleep(1800)
+  assert.equal(heldItems().length, 1)
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: r0, at: Date.now() }) }))
+  let createEntered = null, leaveCreate = null
+  const createHit = new Promise((r) => { createEntered = r })
+  ctx.sessionController.create = async () => { createEntered(); await new Promise((r) => { leaveCreate = r }) }
+  await Promise.race([createHit, sleep(4000).then(() => { throw new Error('release did not call sc.create') })])
+  const w2 = Date.now() - 10
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 2, startedAt: w2 }) }))
+  leaveCreate()
+  await sleep(500)
+  assert.equal(calls.length, 0, '释放中再 start 不能 prompt')
+  assert.equal(heldItems().length, 1, '原暂存条要保留')
+  assert.equal(heldItems()[0].status, 'held')
+  assert.equal(heldItems()[0].text, '释放中途开始工作')
+  delete ctx.sessionController.create
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 2, startedAt: w2, at: Date.now() }) }))
+  await sleep(1800)
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].content[0].text, /释放中途开始工作/)
+  assert.equal(heldItems().length, 0)
+})
+
+test('批次读写失败：读失败保留重试；移出 unlink 失败保留处理中标记不重投；tmp 批次不处理', async () => {
+  // A) 读批次 EBUSY 一次：保留文件，下一轮投递
+  resetAll()
+  writeJson(ROOMS, roomOwneralice())
+  const endA = Date.now() - 1000
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: endA - 1000, at: endA }) }))
+  const batchName = 'inbox.jsonl.batch-readfail'
+  fs.writeFileSync(path.join(dir, batchName), JSON.stringify(inboxEntry('br1', '批次读取失败要重试', 'owner-to-alice', '主人', iso())) + '\n')
+  const origRead = fs.readFileSync
+  let readBoomCount = 0
+  fs.readFileSync = function (p, ...rest) {
+    if (typeof p === 'string' && p.endsWith(batchName)) { readBoomCount++; const e = new Error('simulated EBUSY'); e.code = 'EBUSY'; throw e }
+    return origRead.call(fs, p, ...rest)
+  }
+  try { await sleep(2200) } finally { fs.readFileSync = origRead }
+  assert.ok(readBoomCount >= 1, '模拟读取失败必须发生')
+  assert.ok(fs.existsSync(path.join(dir, batchName)), '读取失败的批次必须保留')
+  assert.equal(calls.length, 0)
+  assert.match(fs.readFileSync(HELD_ERRORS, 'utf8'), /inbox-batch-read/)
+  await sleep(1800)
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].content[0].text, /批次读取失败要重试/)
+  assert.equal(batchFiles().length, 0)
+
+  // B) prompt 拒绝 + batch unlink EBUSY 一次：保留 active，下一轮判 interrupted 不重投
+  resetAll()
+  writeJson(ROOMS, roomOwneralice())
+  const endB = Date.now() - 1000
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: endB - 1000, at: endB }) }))
+  let promptAttempts = 0
+  promptHook = async (a) => { if (String(a.content && a.content[0] && a.content[0].text || '').includes('unlink 失败')) { promptAttempts++; throw new Error('模拟 prompt 拒绝') } }
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('bu1', 'unlink 失败', 'owner-to-alice', '主人', iso())) + '\n')
+  const origUnlink = fs.unlinkSync
+  let unlinkBoomCount = 0
+  fs.unlinkSync = function (p, ...rest) {
+    if (typeof p === 'string' && p.includes('inbox.jsonl.batch-') && !p.includes('.tmp-')) { unlinkBoomCount++; const e = new Error('simulated EBUSY'); e.code = 'EBUSY'; throw e }
+    return origUnlink.call(fs, p, ...rest)
+  }
+  const deadline = Date.now() + 5000
+  try {
+    while (unlinkBoomCount === 0 && Date.now() < deadline) await sleep(50)
+  } finally { fs.unlinkSync = origUnlink }
+  assert.ok(unlinkBoomCount >= 1, '模拟 unlink 失败必须发生')
+  assert.equal(promptAttempts, 1, '第一轮只尝试一次 prompt')
+  assert.equal(batchFiles().length, 1, '移出失败批次保留')
+  const prog1 = readJson(INBOX_PROGRESS)
+  assert.equal(Object.keys(prog1.active).length, 1, '处理中标记必须保留')
+  promptHook = null
+  await sleep(1800)
+  assert.equal(promptAttempts, 1, '下一轮不能再次 prompt')
+  assert.equal(calls.length, 0)
+  assert.equal(batchFiles().length, 0)
+  assert.equal(Object.keys(readJson(INBOX_PROGRESS).active).length, 0)
+  const rs = readReceipts().filter((r) => r.id === 'bu1')
+  assert.ok(rs.some((r) => r.unknown === true && r.reason === 'interrupted'), '移出失败后按中断记 unknown')
+  assert.match(fs.readFileSync(HELD_ERRORS, 'utf8'), /batch-unlink/)
+
+  // C) batch-*.tmp-* 不处理
+  resetAll()
+  writeJson(ROOMS, roomOwneralice())
+  const endC = Date.now() - 1000
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: endC - 1000, at: endC }) }))
+  const tmpBatch = path.join(dir, 'inbox.jsonl.batch-zz.tmp-manual')
+  fs.writeFileSync(tmpBatch, JSON.stringify(inboxEntry('bt1', '临时批次不应处理', 'owner-to-alice', '主人', iso())) + '\n')
+  await sleep(1800)
+  assert.equal(calls.length, 0)
+  assert.ok(fs.existsSync(tmpBatch), 'tmp 批次不处理也不删')
+})
+
+test('旧版已释放过的 idle 升级：不再重复释放旧条；新周期仍正常释放', async () => {
+  resetAll()
+  writeJson(ROOMS, roomOwneralice())
+  const oldStart = Date.now() - 5000, oldEnd = Date.now() - 3000
+  writeJson(WORK, workDoc({ alice: { state: 'idle', since: iso(oldEnd), updatedAt: iso(oldEnd), keys: ['id:alice', 'session:s-alice'], label: null, leases: [] } }))
+  const oldItem = {
+    id: 'old-idle-one', heldAt: iso(oldEnd - 1000), at: iso(oldEnd - 1000), account: 'alice', scope: 'dm', room: 'owner-to-alice', roomName: '私聊', from: '主人', text: '旧版已放一条后剩下的', hops: 0,
+    member: { kind: 'session', sessionId: 's-alice', label: 'Alice', cwd: home },
+    inbox: { id: 'old-idle-in1', room: 'owner-to-alice', from: '主人', text: '旧版已放一条后剩下的', at: iso(oldEnd - 1000) },
+  }
+  writeJson(HELD, { version: 1, updatedAt: iso(), working: { alice: false }, items: [oldItem] })
+  await sleep(1800)
+  assert.equal(calls.length, 0, '旧版已释放过的 idle 升级后不能再放一条')
+  assert.equal(heldItems().length, 1)
+  // 新一轮 working→idle：正常释放剩下的
+  const nstart = Date.now() - 100
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 2, at: Date.now() - 10, intervals: [{ cycle: 1, startedAt: iso(oldStart), endedAt: iso(oldEnd) }, { cycle: 2, startedAt: iso(nstart), endedAt: iso(Date.now() - 10) }] }) }))
+  await sleep(1800)
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].content[0].text, /旧版已放一条后剩下的/)
+  assert.equal(heldItems().length, 0)
+  assert.equal(readJson(HELD).cycleSeen.alice, 2)
+})
+
+test('释放不被无关账号阻塞：Bob 连续来件/挂起时 Alice 仍按时释放，且同账号同批顺序不乱', async () => {
+  // A) 连续 5 个 tick 给 Bob 即时来件，Alice 第一轮就释放到
+  resetAll()
+  const twoRooms = { rooms: [
+    { id: 'owner-to-alice', name: '私聊', members: [{ kind: 'session', sessionId: 's-alice', label: 'Alice', cwd: home }] },
+    { id: 'owner-to-bob', name: '私聊', members: [{ kind: 'session', sessionId: 's-bob', label: 'Bob', cwd: home }] },
+  ] }
+  writeJson(ROOMS, twoRooms)
+  const a0 = Date.now() - 100
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: a0 }) }))
+  fs.writeFileSync(INBOX, [inboxEntry('iso-a1', 'Alice第一条', 'owner-to-alice', '主人', iso()), inboxEntry('iso-a2', 'Alice第二条', 'owner-to-alice', '主人', iso())].map((x) => JSON.stringify(x)).join('\n') + '\n')
+  await sleep(1800)
+  assert.equal(heldItems().length, 2)
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: a0, at: Date.now() }) }))
+  for (let k = 0; k < 5; k++) {
+    fs.appendFileSync(INBOX, JSON.stringify(inboxEntry('iso-b' + (k + 1), 'Bob即时来件' + (k + 1), 'owner-to-bob', '主人', iso())) + '\n')
+    await sleep(1600)
+  }
+  const bobCalls = calls.filter((a) => a.sessionId === 's-bob')
+  const aliceCalls = calls.filter((a) => a.sessionId === 's-alice')
+  assert.equal(bobCalls.length, 5, 'Bob 来件都即时投递')
+  assert.equal(aliceCalls.length, 1, 'Alice 不应被 Bob 的连续来件阻塞')
+  assert.match(aliceCalls[0].content[0].text, /Alice第一条/)
+  assert.equal(heldItems().length, 1)
+  assert.equal(heldItems()[0].text, 'Alice第二条')
+
+  // B) Bob prompt 挂起：Alice 仍按时释放
+  resetAll()
+  writeJson(ROOMS, twoRooms)
+  const b0 = Date.now() - 100
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: b0 }) }))
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('iso-h1', 'Alice挂起场景第一条', 'owner-to-alice', '主人', iso())) + '\n')
+  await sleep(1800)
+  assert.equal(heldItems().length, 1)
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: b0, at: Date.now() }) }))
+  let releaseBob = null
+  promptHook = async (a) => { if (a.sessionId === 's-bob') await new Promise((r) => { releaseBob = r }) }
+  fs.appendFileSync(INBOX, JSON.stringify(inboxEntry('iso-bh1', 'Bob挂起来件', 'owner-to-bob', '主人', iso())) + '\n')
+  await sleep(1800)
+  const aliceCalls2 = calls.filter((a) => a.sessionId === 's-alice')
+  assert.equal(aliceCalls2.length, 1, 'Bob 挂起不能阻塞 Alice 释放')
+  assert.equal(heldItems().length, 0)
+  if (releaseBob) releaseBob()
+  await sleep(300)
+  promptHook = null
+})
+
 test('重启恢复：逐条记处理中/终态；已解决行移出批次，中断行写 unknown 不回投', async () => {
   resetAll()
   writeJson(ROOMS, roomOwneralice())
@@ -749,4 +1001,60 @@ test('重启恢复：逐条记处理中/终态；已解决行移出批次，中�
   assert.equal(readReceipts().filter((r) => r.id === 'r1' && r.ok === true).length, 1)
   assert.ok(fs.readFileSync(HELD_ERRORS, 'utf8').includes('inbox-interrupted'))
   for (const d of newDisposers) { try { d() } catch { } }
+})
+
+test('交错批次重启：A 完成后不能清掉 B 的进度；重启时 B 记 unknown 不重投', async () => {
+  resetAll()
+  writeJson(ROOMS, roomOwneralice())
+  const end = Date.now() - 1000
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: end - 1000, at: end }) }))
+  const makeCtx = (prompt) => {
+    const ds = []
+    const c = {
+      get: () => ({ requestRejection: () => undefined }),
+      webServer: { register: () => () => {} },
+      sessionController: { prompt },
+      effect: (fn) => { const d = fn(); if (typeof d === 'function') ds.push(d); return d },
+    }
+    return { ctx: c, dispose: () => { for (const d of ds.splice(0)) { try { d() } catch { } } } }
+  }
+  let resolveA = null, resolveB = null
+  const promptsA = []
+  const bootA = makeCtx(async (a) => {
+    promptsA.push(a)
+    const text = String(a.content && a.content[0] && a.content[0].text || '')
+    if (text.includes('批次AA')) await new Promise((r) => { resolveA = r })
+    else if (text.includes('批次BB')) await new Promise((r) => { resolveB = r })
+  })
+  const modA = await import(new URL('../lib/index.js?interleave=' + Date.now(), import.meta.url).href)
+  modA.default.apply(bootA.ctx)
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('il-a1', '批次AA消息', 'owner-to-alice', '主人', iso())) + '\n')
+  await sleep(1800)
+  assert.equal(promptsA.length, 1, 'A 批开始处理并挂起')
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('il-b1', '批次BB消息', 'owner-to-alice', '主人', iso())) + '\n')
+  await sleep(1800)
+  assert.equal(promptsA.length, 2, 'B 批也开始处理并挂起')
+  const progBoth = readJson(INBOX_PROGRESS)
+  assert.equal(Object.keys(progBoth.active).length, 2, 'A/B 都在处理中')
+  resolveA()
+  await sleep(500)
+  const progAfterA = readJson(INBOX_PROGRESS)
+  assert.equal(Object.keys(progAfterA.active).length, 1, 'A 完成后不能清掉 B 的进度')
+  assert.equal(Object.values(progAfterA.active)[0].id, 'il-b1')
+  assert.equal(batchFiles().length, 1, '只剩 B 的批次')
+  // 模拟重启：新模块实例恢复，B 处理中 → unknown，不再次 prompt
+  bootA.dispose()
+  const newCalls = []
+  const bootB = makeCtx(async (a) => { newCalls.push(a) })
+  const modB = await import(new URL('../lib/index.js?interleave=' + (Date.now() + 1), import.meta.url).href)
+  modB.default.apply(bootB.ctx)
+  await sleep(1800)
+  assert.equal(newCalls.length, 0, '重启后 B 不重投')
+  assert.equal(batchFiles().length, 0)
+  assert.equal(Object.keys(readJson(INBOX_PROGRESS).active).length, 0)
+  const rsB = readReceipts().filter((r) => r.id === 'il-b1')
+  assert.ok(rsB.some((r) => r.unknown === true && r.reason === 'interrupted'), 'B 记 unknown interrupted')
+  const rsA = readReceipts().filter((r) => r.id === 'il-a1')
+  assert.ok(rsA.some((r) => r.ok === true), 'A 已成功')
+  bootB.dispose()
 })
