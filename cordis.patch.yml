@@ -1,0 +1,6 @@
+# dsh-collab —— DSH bundle patch
+# 安装：dsh plugin --profile desktop add "link:<本目录>"
+#   name 必须与包名一致（dsh-collab）
+- insert:
+    - id: dsh-collab
+      name: dsh-collab

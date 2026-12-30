@@ -1,0 +1,12 @@
+# 运行数据 / 私密备份 / 本地工具产物
+*.bak
+*.bak-*
+*.log
+*.tmp*
+*.part-*
+.env*
+node_modules/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
