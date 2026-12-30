@@ -1,5 +1,10 @@
 # Changelog
 
+## 未发布
+
+- 新功能：工作中暂存（配合 AgentsFront 工作钩子）—— 读取同目录 `work-state.json`（version:1；只认 `state: working` 且有未过期 lease 的账号）：收件人 working 时，私聊 inbox（`owner-to-<账号>`）与群聊/@ 目标不 dispatch、不叫醒，写入 `held.json`（含 account/scope/room/from/at/member/原 inbox 行；供 AgentsFront 总览显示）。私聊暂存回执写 `reason: held`（ok:false，不回传正文）。working→idle 或租约过期时按持久化 working 标记只释放**最早 1 条**（私聊走原 inbox 投递/回执/去重；群聊按原房间/成员重新 dispatch 指定目标）；其余留到下一次 working→idle；空闲时新消息直接投递；同账号多 lease/并发不误释放；缺失或坏 `work-state.json` 按未 working 处理（正常投递，不扣消息）。`work-state.json` 只读，坏 `held.json` 安全当作空队列。改完需重启 DSH 生效。
+- 测试：新增 `test/work-hold.test.mjs` 3 项（私聊暂存→只放第一条→空闲直投→再 working 后放第二条；群聊 working 成员暂存/其他成员正常/@桥成员按 bridge key 暂存；过期租约释放旧暂存 + 坏 work-state 正常投递）；13 个测试文件、共 88 项。
+
 ## v0.1.5 — 2026-12-30
 
 - 测试：`test/readme-template-copy.test.mjs` 读取 README 后先把 `\r\n` / `\r` 归一为 `\n` 再查找 PowerShell 代码块并切片，修复 `core.autocrlf=true`（CRLF README）下找不到代码块的假失败；同一回归对 LF 与 CRLF 两种换行的 README/脚本各跑一遍。

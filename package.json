@@ -34,7 +34,7 @@
     }
   },
   "scripts": {
-    "test": "node --test test/antigravity.test.mjs test/codex-prompt.test.mjs test/codex.test.mjs test/inbox-from.test.mjs test/inbox-receipt-cap.test.mjs test/inbox-receipt.test.mjs test/inbox.test.mjs test/mention.test.mjs test/plugin.test.mjs test/qwen.test.mjs test/readme-template-copy.test.mjs test/routing.test.mjs"
+    "test": "node --test test/antigravity.test.mjs test/codex-prompt.test.mjs test/codex.test.mjs test/inbox-from.test.mjs test/inbox-receipt-cap.test.mjs test/inbox-receipt.test.mjs test/inbox.test.mjs test/mention.test.mjs test/plugin.test.mjs test/qwen.test.mjs test/readme-template-copy.test.mjs test/routing.test.mjs test/work-hold.test.mjs"
   },
   "engines": {
     "node": ">=20"
