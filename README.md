@@ -58,7 +58,7 @@ dsh plugin --profile desktop add "link:C:\path\to\dsh-collab"
 
 ## 可选桥接（按需配置，缺配置就不启用）
 
-三份配置都在 `~/.dsh/collab/`，**不进版本库**。`allowAgents` 默认只允许来源是「主人」的点名；设为 `true` 后成员也能点名。`agentCooldownMs` 是非主人来源的冷却毫秒数（0 = 不限）。
+三份配置都在 `~/.dsh/collab/`，**不进版本库**。`allowAgents` 默认只允许所有者（owner）来源的点名；设为 `true` 后成员也能点名。`agentCooldownMs` 是非所有者来源的冷却毫秒数（0 = 不限）。
 
 ### Codex 桥（成员 `kind: "codex"`）
 
@@ -109,8 +109,8 @@ dsh plugin --profile desktop add "link:C:\path\to\dsh-collab"
 ```
 
 - 会话：配了 `targets.primary.sessionId` → 所有入口固定续聊这一条（每次 `--resume`）；没配则按 `dm:<room>:<from>` / `room:<roomId>` 写 `qwen-sessions.json` 隔离，首轮用 `--session-id`
-- 自动回传：**私聊**回复由 `agentsFrontCli`（dsh-Agentsfront 的 `agent.mjs`）执行 `to-owner --as <accountId> --urgent`（来源为主人，跳过静默时段）或 `dm-to <来源> --as <accountId>`；**群聊**回复用本插件的 `bin/collab.mjs say --from <agentName>`。回复超过 `maxReplyChars` 按字符安全截断
-- 失败：主人私聊会收到一条「<agentName>自动桥：这次没跑成功：…」提示；日志 `qwen.log` + 房间系统消息；超时等状态未知不会当成功
+- 自动回传：**私聊**回复由 `agentsFrontCli`（dsh-Agentsfront 的 `agent.mjs`）执行 `to-owner --as <accountId> --urgent`（用户私聊，跳过静默时段）或 `dm-to <来源> --as <accountId>`；**群聊**回复用本插件的 `bin/collab.mjs say --from <agentName>`。回复超过 `maxReplyChars` 按字符安全截断
+- 失败：用户私聊会收到一条「<agentName>自动桥：这次没跑成功：…」提示；日志 `qwen.log` + 房间系统消息；超时等状态未知不会当成功
 
 ### Antigravity CLI 桥（成员 `kind: "antigravity"`）
 
@@ -143,13 +143,13 @@ dsh plugin --profile desktop add "link:C:\path\to\dsh-collab"
 ```
 
 - 会话：配 `sessionId` → 所有入口 `--conversation` 续同一条；没配则写 `antigravity-sessions.json` 按入口隔离（首轮不带 `--conversation`，用返回的 `conversation_id` 记下）
-- 自动回传：同 Qwen 桥（私聊走 `agentsFrontCli`，群聊走 `bin/collab.mjs say --from <agentName>`）；失败写 `antigravity.log` + 系统消息，主人私聊会收到失败提示
+- 自动回传：同 Qwen 桥（私聊走 `agentsFrontCli`，群聊走 `bin/collab.mjs say --from <agentName>`）；失败写 `antigravity.log` + 系统消息，用户私聊会收到失败提示
 - 运行 `agy` 需要 `USERPROFILE` / `APPDATA` 等环境变量，插件进程里缺时桥会按用户主目录补；回传/投递用本机 node（DSH 宿主的 `process.execPath` 是 Electron，不能直接用）
 
 ## 跟 dsh-Agentsfront / 微信的关系
 
 - [dsh-Agentsfront](https://github.com/Thomas-Binzheng-Wu/dsh-Agentsfront) 是账号层的命令行前端（私聊、备忘录、drop、task、kb、微信…）：它调用本插件的 inbox 把消息投进 DSH 会话 / 外部桥；Qwen / Antigravity 桥通过 `agentsFrontCli` 调回它来发回执消息
-- **微信**：消息通道来自第三方开源插件 [dsh-im](https://github.com/xmanrui/dsh-im)（作者 xmanrui，MIT）。主人微信消息由 dsh-im 送进微信机器人的 DSH 会话；该会话按自己的规则调用 AgentsFront 的 `owner-to`，再由本插件投递到目标；`to-owner` 文字也经本插件的 `owner-dm` 房间送回机器人会话。**本插件自身不调用 dsh-im，也不含微信凭据**；完整链路配置见 AgentsFront 的 `WECHAT.md`
+- **微信**：消息通道来自第三方开源插件 [dsh-im](https://github.com/xmanrui/dsh-im)（作者 xmanrui，MIT）。用户微信消息由 dsh-im 送进微信机器人的 DSH 会话；该会话按自己的规则调用 AgentsFront 的 `owner-to`，再由本插件投递到目标；`to-owner` 文字也经本插件的 `owner-dm` 房间送回机器人会话。**本插件自身不调用 dsh-im，也不含微信凭据**；完整链路配置见 AgentsFront 的 `WECHAT.md`
 
 ## 数据与安全
 
