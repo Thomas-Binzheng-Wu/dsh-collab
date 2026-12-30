@@ -185,7 +185,6 @@ npm test
 - **作者**：Thomas-Binzheng-Wu（MIT，见 [LICENSE](LICENSE)）。
 - **第三方**：本插件调用本机的外部 CLI —— Codex（OpenAI）、Qwen Code Desktop 自带 CLI、Antigravity CLI（Google），它们各有自己的许可与条款，本仓库不包含它们；微信链路还依赖开源插件 [dsh-im](https://github.com/xmanrui/dsh-im)（作者 **xmanrui**，MIT），本仓库也不包含它。本项目与 DSH、上述厂商及腾讯 / 微信官方**没有关联**，不是官方产品。
 - 通过 `--dangerously-skip-permissions` / `--approval-mode yolo` 等配置，外部 CLI 可能以当前用户权限自动执行工具——启用前请理解风险；本项目按 MIT 许可「按原样」提供，不附带任何担保，使用风险由使用者自行承担。
-
 - 特别鸣谢：阿衡（Aheng）
 
 ## License
