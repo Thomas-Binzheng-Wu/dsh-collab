@@ -6,7 +6,7 @@
       "workspace": "C:/path/to/qwen-workspace",
       "runtimeDir": "C:/path/to/Qwen Code Desktop/runtime/qwen-code",
       "model": "qwen4-max",
-      "approvalMode": "yolo",
+      "approvalMode": "default",
       "timeoutMs": 180000,
       "maxChars": 12000,
       "maxReplyChars": 8000,
@@ -16,6 +16,6 @@
       "sessionId": ""
     }
   },
-  "allowAgents": true,
+  "allowAgents": false,
   "agentCooldownMs": 60000
 }

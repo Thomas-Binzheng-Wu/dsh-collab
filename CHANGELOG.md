@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.3 — 2026-12-30
+
+- 模板：改为安全默认（仅所有者来源、不自动审批）——Codex / Qwen / Antigravity 三个模板 `allowAgents: false`、`agentCooldownMs: 60000`；Qwen `approvalMode: "default"`、Antigravity `dangerouslySkipPermissions: false`。README 写明开启成员唤起（`allowAgents: true`）、自动审批（`yolo` / `dangerouslySkipPermissions: true`）与取消冷却（`agentCooldownMs: 0`）的做法和风险提示，并说明不写 `approvalMode` 时桥默认按 `yolo` 处理。
+- 文档：`README.md` 的配置模板复制命令全部加 `Test-Path` 防覆盖判断（rooms / codex / qwen / antigravity 四份，已有文件不复制），并同时支持 `DSH_HOME` 与默认 `$HOME/.dsh/collab`（兼容 Windows PowerShell 5.1 的两参数 `Join-Path`）；PowerShell 代码块注释改为 ASCII，避免无 BOM 编码下注释吞掉下一行。
+
 ## v0.1.2 — 2026-12-30
 
 - 模板：新增 [examples/rooms.example.json](examples/rooms.example.json)、[examples/codex.example.json](examples/codex.example.json)、[examples/qwen.example.json](examples/qwen.example.json)、[examples/antigravity.example.json](examples/antigravity.example.json)（虚构名字 + 占位符，JSON 可直接解析）。

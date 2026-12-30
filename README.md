@@ -33,7 +33,7 @@ dsh plugin --profile desktop add "link:C:\path\to\dsh-collab"
 
 ## 配置模板（`examples/`）
 
-[examples/](examples/) 里是可复制的 JSON 模板（虚构名字 + 占位符）。目录 `~/.dsh/collab/` 不存在就先建：
+[examples/](examples/) 里是可复制的 JSON 模板（虚构名字 + 占位符）。目标目录默认是 `~/.dsh/collab/`；如果设置了环境变量 `DSH_HOME`，则是 `$env:DSH_HOME/collab`（下面的 PowerShell 两种情况都处理）。目录不存在就先建：
 
 | 模板 | 复制到 | 用途 |
 | --- | --- | --- |
@@ -43,14 +43,19 @@ dsh plugin --profile desktop add "link:C:\path\to\dsh-collab"
 | [antigravity.example.json](examples/antigravity.example.json) | `~/.dsh/collab/antigravity.json` | Antigravity CLI 桥（按需） |
 
 ```powershell
-New-Item -ItemType Directory -Force "$HOME/.dsh/collab" | Out-Null
-# 只在目标不存在时复制，避免覆盖已有配置：
-if (-not (Test-Path "$HOME/.dsh/collab/rooms.json")) { Copy-Item examples/rooms.example.json "$HOME/.dsh/collab/rooms.json" }
-# 要哪个桥再复制哪个（已有同名文件先备份 / 手动合并，不要覆盖）：
-# Copy-Item examples/codex.example.json "$HOME/.dsh/collab/codex.json"
+# target dir: $env:DSH_HOME/collab when DSH_HOME is set, otherwise $HOME/.dsh/collab
+$collabDir = if ($env:DSH_HOME) { Join-Path $env:DSH_HOME 'collab' } else { Join-Path (Join-Path $HOME '.dsh') 'collab' }
+New-Item -ItemType Directory -Force $collabDir | Out-Null
+
+# copy rooms.json only if missing (never overwrite an existing config):
+if (-not (Test-Path (Join-Path $collabDir 'rooms.json'))) { Copy-Item examples/rooms.example.json (Join-Path $collabDir 'rooms.json') }
+# pick the bridge(s) you need; uncomment the matching line (same guard, never overwrites):
+# if (-not (Test-Path (Join-Path $collabDir 'codex.json'))) { Copy-Item examples/codex.example.json (Join-Path $collabDir 'codex.json') }
+# if (-not (Test-Path (Join-Path $collabDir 'qwen.json'))) { Copy-Item examples/qwen.example.json (Join-Path $collabDir 'qwen.json') }
+# if (-not (Test-Path (Join-Path $collabDir 'antigravity.json'))) { Copy-Item examples/antigravity.example.json (Join-Path $collabDir 'antigravity.json') }
 ```
 
-- **已有 `rooms.json` / 桥配置不要直接覆盖**：先备份（如 `Copy-Item codex.json codex.json.bak`）再按模板字段手动合并
+- **已有 `rooms.json` / 桥配置不要直接覆盖**：先备份（如把 `codex.json` 复制为 `codex.json.bak`）再按模板字段手动合并；上面的复制命令都带 `Test-Path` 防覆盖判断，已有同名文件时什么也不做
 - **桥按需**：不用哪个桥就不要复制它的配置模板，也把 `rooms.example.json` 里对应的 member 删掉
 - 模板里的 `<...>` 是占位符，`C:/path/to/...` 是虚构路径，按下面各节说明替换成你的真实值
 
@@ -65,7 +70,9 @@ if (-not (Test-Path "$HOME/.dsh/collab/rooms.json")) { Copy-Item examples/rooms.
 
 ## 可选桥接（按需配置，缺配置就不启用）
 
-三份配置都可选，模板在 [examples/](examples/)：复制到 `~/.dsh/collab/`，**已有同名文件先备份 / 合并，不要覆盖**；不用哪个桥就别复制对应配置，也从 `rooms.json` 删掉对应成员。`allowAgents` 默认只允许所有者（owner）来源的点名；设为 `true` 后成员也能点名。`agentCooldownMs` 是非所有者来源的冷却毫秒数（0 = 不限）。
+三份配置都可选，模板在 [examples/](examples/)：复制到 `~/.dsh/collab/`（`DSH_HOME` 可覆盖 `~/.dsh`），**已有同名文件先备份 / 合并，不要覆盖**；不用哪个桥就别复制对应配置，也从 `rooms.json` 删掉对应成员。`allowAgents` 默认（模板里也是）`false`，只允许所有者（owner）来源的点名；设为 `true` 后成员也能点名。`agentCooldownMs` 是非所有者来源的冷却毫秒数（模板统一 `60000`，0 = 不限）。
+
+> **模板的安全默认（要放开需自己改，风险自负）**：`allowAgents: false`、`agentCooldownMs: 60000`；Qwen 的 `approvalMode: "default"`、Antigravity 的 `dangerouslySkipPermissions: false`（都**不自动审批**）。要让成员也能唤起某个桥，就把对应的 `allowAgents` 设为 `true`；要让外部 CLI 在无界面会话里自动执行工具，就把 Qwen 的 `approvalMode` 改成 `"yolo"`，或把 Antigravity 的 `dangerouslySkipPermissions` 改成 `true`——外部 CLI 可能以当前用户权限自动执行工具并产生费用；`agentCooldownMs: 0` 会取消非所有者冷却。安全默认下需要确认的工具调用在无界面会话里可能卡住或无法执行，这是预期行为。
 
 ### Codex 桥（成员 `kind: "codex"`）
 
@@ -76,8 +83,8 @@ if (-not (Test-Path "$HOME/.dsh/collab/rooms.json")) { Copy-Item examples/rooms.
 ### Qwen Code 桥（成员 `kind: "qwen"`）
 
 - 依赖本机 **Qwen Code Desktop 自带的 CLI**：`runtimeDir` 指向它的 `runtime\qwen-code` 目录（内有 `node\node.exe` 与 `lib\cli-entry.js`）
-- 调用：`<runtimeDir>\node\node.exe <runtimeDir>\lib\cli-entry.js <prompt> --output-format json --approval-mode yolo [--model …] (--resume <sessionId> | --session-id <新 id>)`
-- 配置：复制 [examples/qwen.example.json](examples/qwen.example.json) 到 `~/.dsh/collab/qwen.json`（已有先备份 / 合并，不要覆盖）。**要填**：`targets.primary.workspace`（Qwen 工作区）、`targets.primary.runtimeDir`（Qwen Code Desktop 的 `runtime/qwen-code` 目录）、`targets.primary.agentsFrontCli`（dsh-AgentsFront 的 `agent.mjs` 完整路径）。`sessionId` 留空 = 不固定（各入口分开记在 `qwen-sessions.json`），要固定续聊就填会话 id；`model` / `approvalMode` / `timeoutMs` / `maxChars` / `maxReplyChars` / `accountId` / `agentName` 按需调。不用 Qwen 桥就跳过这个文件和 `rooms.json` 里的 `qwen` 成员。
+- 调用：`<runtimeDir>\node\node.exe <runtimeDir>\lib\cli-entry.js <prompt> --output-format json --approval-mode <approvalMode> [--model …] (--resume <sessionId> | --session-id <新 id>)`（模板里 `approvalMode` 是 `default`，不自动审批；不写 `approvalMode` 时桥默认按 `yolo` 处理，想让它在无人值守时自动执行工具才显式改成 `yolo`，风险自负）
+- 配置：复制 [examples/qwen.example.json](examples/qwen.example.json) 到 `~/.dsh/collab/qwen.json`（已有先备份 / 合并，不要覆盖）。**要填**：`targets.primary.workspace`（Qwen 工作区）、`targets.primary.runtimeDir`（Qwen Code Desktop 的 `runtime/qwen-code` 目录）、`targets.primary.agentsFrontCli`（dsh-AgentsFront 的 `agent.mjs` 完整路径）。`sessionId` 留空 = 不固定（各入口分开记在 `qwen-sessions.json`），要固定续聊就填会话 id；`model` / `timeoutMs` / `maxChars` / `maxReplyChars` / `accountId` / `agentName` 按需调。**安全默认**：`approvalMode` 为 `default`（不自动审批；改成 `yolo` 会自动批准全部工具调用，风险自负），`allowAgents` 为 `false`（只有所有者来源能点名；设 `true` 才允许成员唤起）。不用 Qwen 桥就跳过这个文件和 `rooms.json` 里的 `qwen` 成员。
 - 会话：配了 `targets.primary.sessionId` → 所有入口固定续聊这一条（每次 `--resume`）；没配则按 `dm:<room>:<from>` / `room:<roomId>` 写 `qwen-sessions.json` 隔离，首轮用 `--session-id`
 - 自动回传：**私聊**回复由 `agentsFrontCli`（dsh-Agentsfront 的 `agent.mjs`）执行 `to-owner --as <accountId> --urgent`（用户私聊，跳过静默时段）或 `dm-to <来源> --as <accountId>`；**群聊**回复用本插件的 `bin/collab.mjs say --from <agentName>`。回复超过 `maxReplyChars` 按字符安全截断
 - 失败：用户私聊会收到一条「<agentName>自动桥：这次没跑成功：…」提示；日志 `qwen.log` + 房间系统消息；超时等状态未知不会当成功
@@ -85,8 +92,8 @@ if (-not (Test-Path "$HOME/.dsh/collab/rooms.json")) { Copy-Item examples/rooms.
 ### Antigravity CLI 桥（成员 `kind: "antigravity"`）
 
 - 依赖本机 **Antigravity CLI（`agy`）**，并已 `agy login`（Google OAuth，凭据在系统 keyring；配额看 `agy usage`）
-- 调用：`agy --no-server -p <prompt> --output-format json [--model …] [--effort …] [--mode …] [--conversation <id>]`；默认带 `--dangerously-skip-permissions`（可在配置里设 `dangerouslySkipPermissions: false`）；stdout 是一个 JSON（`conversation_id` / `status` / `response` / `usage`）
-- 配置：复制 [examples/antigravity.example.json](examples/antigravity.example.json) 到 `~/.dsh/collab/antigravity.json`（已有先备份 / 合并，不要覆盖）。**要填**：`targets.primary.workspace`（Antigravity 工作区）、`targets.primary.exe`（`agy.exe` 的完整路径）、`targets.primary.agentsFrontCli`（dsh-AgentsFront 的 `agent.mjs` 完整路径）。`sessionId` 留空 = 不固定（各入口分开记在 `antigravity-sessions.json`），要固定续聊就填 conversation id；`model` / `dangerouslySkipPermissions` / `timeoutMs` / `maxChars` / `maxReplyChars` / `accountId` / `agentName` 按需调。不用这个桥就跳过这个文件和 `rooms.json` 里的 `antigravity` 成员。
+- 调用：`agy --no-server -p <prompt> --output-format json [--model …] [--effort …] [--mode …] [--conversation <id>]`；模板里 `dangerouslySkipPermissions: false`（不传该参数、不跳过权限确认，无界面会话可能因此卡在确认）；要让它在无人值守时自动执行工具才设为 `true`（会加 `--dangerously-skip-permissions`，风险自负）；stdout 是一个 JSON（`conversation_id` / `status` / `response` / `usage`）
+- 配置：复制 [examples/antigravity.example.json](examples/antigravity.example.json) 到 `~/.dsh/collab/antigravity.json`（已有先备份 / 合并，不要覆盖）。**要填**：`targets.primary.workspace`（Antigravity 工作区）、`targets.primary.exe`（`agy.exe` 的完整路径）、`targets.primary.agentsFrontCli`（dsh-AgentsFront 的 `agent.mjs` 完整路径）。`sessionId` 留空 = 不固定（各入口分开记在 `antigravity-sessions.json`），要固定续聊就填 conversation id；`model` / `timeoutMs` / `maxChars` / `maxReplyChars` / `accountId` / `agentName` 按需调。**安全默认**：`dangerouslySkipPermissions` 为 `false`（不跳过权限确认；设 `true` 才会自动执行工具，风险自负），`allowAgents` 为 `false`（只有所有者来源能点名；设 `true` 才允许成员唤起），`agentCooldownMs` 为 `60000`（设 `0` 取消非所有者冷却）。不用这个桥就跳过这个文件和 `rooms.json` 里的 `antigravity` 成员。
 - 会话：配 `sessionId` → 所有入口 `--conversation` 续同一条；没配则写 `antigravity-sessions.json` 按入口隔离（首轮不带 `--conversation`，用返回的 `conversation_id` 记下）
 - 自动回传：同 Qwen 桥（私聊走 `agentsFrontCli`，群聊走 `bin/collab.mjs say --from <agentName>`）；失败写 `antigravity.log` + 系统消息，用户私聊会收到失败提示
 - 运行 `agy` 需要 `USERPROFILE` / `APPDATA` 等环境变量，插件进程里缺时桥会按用户主目录补；回传/投递用本机 node（DSH 宿主的 `process.execPath` 是 Electron，不能直接用）
