@@ -958,6 +958,219 @@ test('释放不被无关账号阻塞：Bob 连续来件/挂起时 Alice 仍按�
   promptHook = null
 })
 
+
+test('未锁 session 的 DSH 私聊：按房间账号复查 working（空闲直投与 force 释放都不打断）', async () => {
+  const dyn = { kind: 'session', sessionId: 's-dynamic', label: 'Alice', cwd: home }
+  const keysOnly = ['id:alice', 'ws:' + path.resolve(home).toLowerCase()]
+  // A) 空闲直投 sc.create await 中 start（work-state keys 没有 session 强标识）
+  resetAll()
+  writeJson(ROOMS, { rooms: [{ id: 'owner-to-alice', name: '私聊', members: [dyn] }] })
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('r5u-d1', '未锁session直投', 'owner-to-alice', '主人', iso(), { expected: { room: 'owner-to-alice', account: 'alice', member: dyn } })) + '\n')
+  let createEntered = null, leaveCreate = null
+  const createHit = new Promise((r) => { createEntered = r })
+  ctx.sessionController.create = async () => { createEntered(); await new Promise((r) => { leaveCreate = r }) }
+  await Promise.race([createHit, sleep(4000).then(() => { throw new Error('direct dispatch did not call sc.create') })])
+  const w0 = Date.now() - 10
+  writeJson(WORK, workDoc({ alice: working('alice', keysOnly, { cycle: 1, startedAt: w0 }) }))
+  leaveCreate()
+  await sleep(500)
+  assert.equal(calls.length, 0, 'sc.create await 中 start 后不能再 prompt')
+  assert.equal(heldItems().length, 1)
+  assert.equal(heldItems()[0].account, 'alice')
+  assert.equal(heldItems()[0].expected.member.sessionId, 's-dynamic')
+  delete ctx.sessionController.create
+  // B) force 释放的 sc.create await 中再 start（keys 仍只有 id/工作区）→ deferred 保留原条
+  resetAll()
+  writeJson(ROOMS, { rooms: [{ id: 'owner-to-alice', name: '私聊', members: [dyn] }] })
+  writeJson(WORK, workDoc({ alice: idle('alice', keysOnly, { cycle: 1, startedAt: Date.now() - 1000, at: Date.now() - 500 }) }))
+  const hItem = heldItem('r5u-h1', '未锁session释放', { at: iso(Date.now() - 800), inboxId: 'r5u-h1-in', cycle: 1, member: dyn })
+  writeJson(HELD, heldDoc([hItem], { alice: false }, { alice: 0 }))
+  let createEntered2 = null, leaveCreate2 = null
+  const createHit2 = new Promise((r) => { createEntered2 = r })
+  ctx.sessionController.create = async () => { createEntered2(); await new Promise((r) => { leaveCreate2 = r }) }
+  await Promise.race([createHit2, sleep(4000).then(() => { throw new Error('release dispatch did not call sc.create') })])
+  const w2 = Date.now() - 10
+  writeJson(WORK, workDoc({ alice: working('alice', keysOnly, { cycle: 2, startedAt: w2 }) }))
+  leaveCreate2()
+  await sleep(500)
+  assert.equal(calls.length, 0, 'force 释放也不能在 working 时 prompt')
+  assert.equal(heldItems().length, 1, '原暂存条保留')
+  assert.equal(heldItems()[0].status, 'held')
+  delete ctx.sessionController.create
+})
+
+test('直投转暂存写 held 失败：保留批次，恢复后只入队一次', async () => {
+  resetAll()
+  const aliceMember = { kind: 'session', sessionId: 's-alice', label: 'Alice', cwd: home }
+  writeJson(ROOMS, { rooms: [{ id: 'owner-to-alice', name: '私聊', members: [aliceMember] }] })
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('r5hf-1', '暂存写失败要保留', 'owner-to-alice', '主人', iso(), { expected: { room: 'owner-to-alice', account: 'alice', member: aliceMember } })) + '\n')
+  let createEntered = null, leaveCreate = null
+  const createHit = new Promise((r) => { createEntered = r })
+  ctx.sessionController.create = async () => { createEntered(); await new Promise((r) => { leaveCreate = r }) }
+  await Promise.race([createHit, sleep(4000).then(() => { throw new Error('did not call sc.create') })])
+  const w0 = Date.now() - 10
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: w0 }) }))
+  const origRename = fs.renameSync
+  let heldRenameFailed = false
+  fs.renameSync = function (src, dst) {
+    if (!heldRenameFailed && String(dst) === HELD) { heldRenameFailed = true; const e = new Error('simulated EBUSY'); e.code = 'EBUSY'; throw e }
+    return origRename.apply(fs, arguments)
+  }
+  leaveCreate()
+  await sleep(500)
+  fs.renameSync = origRename
+  delete ctx.sessionController.create
+  assert.equal(heldRenameFailed, true)
+  assert.equal(calls.length, 0)
+  assert.equal(heldItems().length, 0)
+  assert.equal(batchFiles().length, 1, '暂存写失败的行保留在 batch')
+  assert.equal(Object.keys(readJson(INBOX_PROGRESS).active).length, 0)
+  await sleep(1800)
+  assert.equal(calls.length, 0)
+  const h = heldItems()
+  assert.equal(h.length, 1, '恢复后只入队一次')
+  assert.equal(h[0].text, '暂存写失败要保留')
+  assert.equal(batchFiles().length, 0)
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: w0, at: Date.now() }) }))
+  await sleep(1800)
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].content[0].text, /暂存写失败要保留/)
+  assert.equal(heldItems().length, 0)
+})
+
+test('同周期最早一条：同步登记全部批次账号；较旧批次在前有慢批/读失败时也不先放较新', async () => {
+  const aliceKeys = ['id:alice', 'session:s-alice']
+  // A) Bob batch 名排在前（prompt 挂起），Alice 较早条在其后 batch → 释放要先放较早条
+  resetAll()
+  writeJson(ROOMS, { rooms: [
+    { id: 'owner-to-alice', name: '私聊', members: [{ kind: 'session', sessionId: 's-alice', label: 'Alice', cwd: home }] },
+    { id: 'owner-to-bob', name: '私聊', members: [{ kind: 'session', sessionId: 's-bob', label: 'Bob', cwd: home }] },
+  ] })
+  const a0 = Date.now() - 5000
+  writeJson(WORK, workDoc({ alice: working('alice', aliceKeys, { cycle: 1, startedAt: a0 }) }))
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('r5o-new', '本周期较新', 'owner-to-alice', '主人', iso(a0 + 2000))) + '\n')
+  await sleep(1800)
+  assert.equal(heldItems().length, 1)
+  assert.equal(heldItems()[0].text, '本周期较新')
+  const idleAt = Date.now()
+  writeJson(WORK, workDoc({ alice: idle('alice', aliceKeys, { cycle: 1, at: idleAt, intervals: [{ cycle: 1, startedAt: iso(a0), endedAt: iso(idleAt) }] }) }))
+  let releaseBob = null
+  promptHook = async (a) => { if (a.sessionId === 's-bob') await new Promise((r) => { releaseBob = r }) }
+  fs.writeFileSync(path.join(dir, 'inbox.jsonl.batch-000-bob'), JSON.stringify(inboxEntry('r5o-b1', 'Bob 前排慢批', 'owner-to-bob', '主人', iso())) + '\n')
+  fs.writeFileSync(path.join(dir, 'inbox.jsonl.batch-001-alice'), JSON.stringify(inboxEntry('r5o-old', '同周期较早', 'owner-to-alice', '主人', iso(a0 + 100))) + '\n')
+  await sleep(1800)
+  await sleep(1800)
+  const aliceCalls = calls.filter((a) => a.sessionId === 's-alice')
+  assert.equal(aliceCalls.length, 1, '较早条应被释放')
+  assert.match(aliceCalls[0].content[0].text, /同周期较早/)
+  assert.deepEqual(heldItems().map((x) => x.text), ['本周期较新'], '较新条留到下一周期')
+  if (releaseBob) releaseBob()
+  await sleep(300)
+  promptHook = null
+
+  // B) 较早 batch 首次读 EBUSY：本轮暂缓释放，恢复后先放较早
+  resetAll()
+  writeJson(ROOMS, { rooms: [
+    { id: 'owner-to-alice', name: '私聊', members: [{ kind: 'session', sessionId: 's-alice', label: 'Alice', cwd: home }] },
+    { id: 'owner-to-bob', name: '私聊', members: [{ kind: 'session', sessionId: 's-bob', label: 'Bob', cwd: home }] },
+  ] })
+  const b0 = Date.now() - 5000
+  writeJson(WORK, workDoc({ alice: working('alice', aliceKeys, { cycle: 1, startedAt: b0 }) }))
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('r5o2-new', '读失败场景较新', 'owner-to-alice', '主人', iso(b0 + 2000))) + '\n')
+  await sleep(1800)
+  assert.equal(heldItems().length, 1)
+  const idleAt2 = Date.now()
+  writeJson(WORK, workDoc({ alice: idle('alice', aliceKeys, { cycle: 1, at: idleAt2, intervals: [{ cycle: 1, startedAt: iso(b0), endedAt: iso(idleAt2) }] }) }))
+  const oldBatchName = 'inbox.jsonl.batch-001-alice-early'
+  fs.writeFileSync(path.join(dir, oldBatchName), JSON.stringify(inboxEntry('r5o2-old', '读失败场景较早', 'owner-to-alice', '主人', iso(b0 + 100))) + '\n')
+  const origRead = fs.readFileSync
+  let readFails = 0
+  fs.readFileSync = function (p, ...rest) {
+    if (typeof p === 'string' && p.endsWith(oldBatchName)) { readFails++; const e = new Error('simulated EBUSY'); e.code = 'EBUSY'; throw e }
+    return origRead.call(fs, p, ...rest)
+  }
+  try { await sleep(1800) } finally { fs.readFileSync = origRead }
+  assert.ok(readFails >= 1)
+  assert.equal(calls.length, 0, '较早批次读不到时本轮不能先放较新')
+  assert.equal(heldItems().length, 1)
+  await sleep(1800)
+  await sleep(1800)
+  const ac = calls.filter((a) => a.sessionId === 's-alice')
+  assert.equal(ac.length, 1)
+  assert.match(ac[0].content[0].text, /读失败场景较早/)
+  assert.deepEqual(heldItems().map((x) => x.text), ['读失败场景较新'])
+})
+
+test('跨账号独立：混合批次 A 行完成后不被 B 慢 prompt 阻塞；多账号释放互不等待，在途 releasing 不误判', async () => {
+  // A) 同一批：第1行 Alice 暂存，第2行 Bob 直投挂起；Alice end 后 5 个 tick 内释放
+  resetAll()
+  writeJson(ROOMS, { rooms: [
+    { id: 'owner-to-alice', name: '私聊', members: [{ kind: 'session', sessionId: 's-alice', label: 'Alice', cwd: home }] },
+    { id: 'owner-to-bob', name: '私聊', members: [{ kind: 'session', sessionId: 's-bob', label: 'Bob', cwd: home }] },
+  ] })
+  const a0 = Date.now() - 100
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: a0 }) }))
+  let releaseBob = null
+  promptHook = async (a) => { if (a.sessionId === 's-bob') await new Promise((r) => { releaseBob = r }) }
+  fs.writeFileSync(INBOX, [
+    inboxEntry('r5x-a1', '混合批Alice行', 'owner-to-alice', '主人', iso()),
+    inboxEntry('r5x-b1', '混合批Bob慢行', 'owner-to-bob', '主人', iso()),
+  ].map((x) => JSON.stringify(x)).join('\n') + '\n')
+  await sleep(1800)
+  assert.equal(heldItems().length, 1, 'A 行已暂存')
+  assert.equal(heldItems()[0].text, '混合批Alice行')
+  assert.ok(releaseBob, 'Bob prompt 应已挂起')
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: a0, at: Date.now() }) }))
+  for (let k = 0; k < 5; k++) await sleep(1600)
+  const aliceCalls = calls.filter((a) => a.sessionId === 's-alice')
+  assert.equal(aliceCalls.length, 1, 'Alice 行完成后不应被同批 B 的挂起 prompt 阻塞')
+  assert.match(aliceCalls[0].content[0].text, /混合批Alice行/)
+  assert.equal(heldItems().length, 0)
+  if (releaseBob) releaseBob()
+  await sleep(300)
+  promptHook = null
+
+  // B) B、A 都有暂存且都 idle，B 释放 prompt 挂起；A 正常释放；本实例在途 releasing 保留，重启残留 releasing → unknown
+  resetAll()
+  writeJson(ROOMS, { rooms: [
+    { id: 'owner-to-alice', name: '私聊', members: [{ kind: 'session', sessionId: 's-alice', label: 'Alice', cwd: home }] },
+    { id: 'owner-to-bob', name: '私聊', members: [{ kind: 'session', sessionId: 's-bob', label: 'Bob', cwd: home }] },
+    { id: 'owner-to-carol', name: '私聊', members: [{ kind: 'session', sessionId: 's-carol', label: 'Carol', cwd: home }] },
+  ] })
+  const endAt = Date.now() - 1000
+  const mkIdle = (id, sid) => idle(id, ['id:' + id, 'session:' + sid], { cycle: 1, at: endAt, intervals: [{ cycle: 1, startedAt: iso(endAt - 1000), endedAt: iso(endAt) }] })
+  writeJson(WORK, workDoc({ bob: mkIdle('bob', 's-bob'), alice: mkIdle('alice', 's-alice'), carol: mkIdle('carol', 's-carol') }))
+  const oldAt = iso(endAt - 500)
+  const mkItem = (id, acct, sid, text, status) => heldItem(id, text, {
+    account: acct, room: 'owner-to-' + acct, at: oldAt, inboxId: id + '-in', cycle: 1, status,
+    member: { kind: 'session', sessionId: sid, label: acct, cwd: home },
+    inbox: { id: id + '-in', room: 'owner-to-' + acct, from: '主人', text, at: oldAt },
+  })
+  writeJson(HELD, heldDoc([
+    mkItem('r5x-hb', 'bob', 's-bob', 'Bob 排前挂起', 'held'),
+    mkItem('r5x-ha', 'alice', 's-alice', 'Alice 不等 Bob', 'held'),
+    mkItem('r5x-hc', 'carol', 's-carol', '重启残留 releasing', 'releasing'),
+  ], { bob: false, alice: false, carol: false }, { bob: 0, alice: 0, carol: 0 }))
+  let releaseBob2 = null
+  promptHook = async (a) => { if (a.sessionId === 's-bob') await new Promise((r) => { releaseBob2 = r }) }
+  await sleep(1800)
+  assert.ok(releaseBob2, 'Bob 释放 prompt 应挂起')
+  await sleep(1800)
+  const aliceCalls2 = calls.filter((a) => a.sessionId === 's-alice')
+  assert.equal(aliceCalls2.length, 1, 'A 释放不应被 B 的挂起 prompt 阻塞')
+  assert.match(aliceCalls2[0].content[0].text, /Alice 不等 Bob/)
+  const hMap = new Map(heldItems().map((x) => [x.id, x]))
+  assert.ok(hMap.has('r5x-hb'))
+  assert.equal(hMap.get('r5x-hb').status, 'releasing', '本实例在途 releasing 不能被误判 unknown')
+  assert.ok(hMap.has('r5x-hc'))
+  assert.equal(hMap.get('r5x-hc').status, 'unknown', '重启残留 releasing 要转 unknown')
+  assert.ok(!hMap.has('r5x-ha'))
+  if (releaseBob2) releaseBob2()
+  await sleep(400)
+  assert.ok(!heldItems().some((x) => x.id === 'r5x-hb'), '放行后 Bob 条成功移除')
+  promptHook = null
+})
+
 test('重启恢复：逐条记处理中/终态；已解决行移出批次，中断行写 unknown 不回投', async () => {
   resetAll()
   writeJson(ROOMS, roomOwneralice())
