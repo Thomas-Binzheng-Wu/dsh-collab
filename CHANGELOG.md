@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.2 — 2026-12-30
+
+- 模板：新增 [examples/rooms.example.json](examples/rooms.example.json)、[examples/codex.example.json](examples/codex.example.json)、[examples/qwen.example.json](examples/qwen.example.json)、[examples/antigravity.example.json](examples/antigravity.example.json)（虚构名字 + 占位符，JSON 可直接解析）。
+- 文档：README 新增「配置模板」一节；房间与 Codex / Qwen Code / Antigravity 三个桥的配置段落改为引用模板，写明复制到 `~/.dsh/collab/`、必填字段、哪些桥按需选配，以及已有同名文件不要覆盖。
+- 打包：`package.json` 的 `files` 加入 `examples/`。
+
 ## v0.1.1 — 2026-12-30
 
 - 文档：README 术语统一为「用户」；补充与 dsh-Agentsfront / 微信链路的关系说明
