@@ -619,17 +619,29 @@ test('周期额度：空轮不借、两次 start 前未取件可逐轮释放、�
 })
 
 test('TTL：过期未 end 时区间内到达仍暂存；过期后到达的消息直投（按最后到期封存区间）', async () => {
-  // 1) 租约 1s；+200/300ms 到两条；首个 tick 在过期后、未 end → 仍暂存
+  const waitFor = async (fn, timeout = 8000) => { const end = Date.now() + timeout; while (Date.now() < end) { if (fn()) return true; await sleep(25) } return false }
+  // 1) 租约 1s；+200/300ms 到两条；首个 tick 在过期后、未 end → 两条都暂存，随后只放最早一条
   resetAll()
   writeJson(ROOMS, roomOwneralice())
   const st = Date.now() - 20
   const exp = st + 1000
   writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: st, expiresAtMs: exp }) }))
   fs.writeFileSync(INBOX, [inboxEntry('t1', '到期前第一条', 'owner-to-alice', '主人', iso(st + 200)), inboxEntry('t2', '到期前第二条', 'owner-to-alice', '主人', iso(st + 300))].map((x) => JSON.stringify(x)).join('\n') + '\n')
-  await sleep(1800)
-  assert.equal(calls.length, 0, '过期后未 end 不能直投区间内的消息')
-  assert.equal(heldItems().length, 2)
-  assert.ok(heldItems().every((x) => x.cycle === 1))
+  // 用回执证明两条都确实进入暂存队列（不是被直投）
+  assert.ok(await waitFor(() => {
+    const rs = readReceipts().filter((r) => r.id === 't1' || r.id === 't2')
+    return rs.some((r) => r.id === 't1' && r.reason === 'held') && rs.some((r) => r.id === 't2' && r.reason === 'held')
+  }), '过期未 end 时两条都应进入暂存队列，不能直投')
+  // 过期视为 working→idle：下一次释放只放最早一条，另一条留到下一周期
+  assert.ok(await waitFor(() => calls.length >= 1), '过期后空闲轮应释放最早一条')
+  await sleep(200)
+  assert.equal(calls.length, 1, '只放最早一条（不能两条都直投）')
+  assert.match(calls[0].content[0].text, /到期前第一条/)
+  const heldAfter = heldItems()
+  assert.equal(heldAfter.length, 1)
+  assert.equal(heldAfter[0].text, '到期前第二条')
+  assert.equal(heldAfter[0].cycle, 1)
+  assert.equal(readJson(HELD).cycleSeen.alice, 1)
 
   // 2) +1.2/1.3s 过期后到、+2s 才 end：区间按最后到期封存 → 两条直投
   resetAll()
@@ -638,7 +650,7 @@ test('TTL：过期未 end 时区间内到达仍暂存；过期后到达的消息
   const exp2 = st2 + 1000
   writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, at: exp2 + 1000, intervals: [{ cycle: 1, startedAt: iso(st2), endedAt: iso(exp2) }] }) }))
   fs.writeFileSync(INBOX, [inboxEntry('t3', '过期后第一条', 'owner-to-alice', '主人', iso(st2 + 1200)), inboxEntry('t4', '过期后第二条', 'owner-to-alice', '主人', iso(st2 + 1300))].map((x) => JSON.stringify(x)).join('\n') + '\n')
-  await sleep(1800)
+  assert.ok(await waitFor(() => calls.length >= 2), '过期后到达的两条应直投')
   assert.equal(calls.length, 2)
   assert.equal(heldItems().length, 0)
 })
@@ -1169,6 +1181,177 @@ test('跨账号独立：混合批次 A 行完成后不被 B 慢 prompt 阻塞；
   await sleep(400)
   assert.ok(!heldItems().some((x) => x.id === 'r5x-hb'), '放行后 Bob 条成功移除')
   promptHook = null
+})
+
+
+test('暂存决定跨写入失败持久化：同周期 A1/A2 只放最早一条（不因恢复滑成直投）', async () => {
+  resetAll()
+  const aliceMember = { kind: 'session', sessionId: 's-alice', label: 'Alice', cwd: home }
+  writeJson(ROOMS, { rooms: [{ id: 'owner-to-alice', name: '私聊', members: [aliceMember] }] })
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('r6p-a1', 'A1 先到', 'owner-to-alice', '主人', iso(Date.now() - 20), { expected: { room: 'owner-to-alice', account: 'alice', member: aliceMember } })) + '\n')
+  let createEntered = null, leaveCreate = null
+  const createHit = new Promise((r) => { createEntered = r })
+  ctx.sessionController.create = async () => { createEntered(); await new Promise((r) => { leaveCreate = r }) }
+  await Promise.race([createHit, sleep(4000).then(() => { throw new Error('did not call sc.create') })])
+  const w0 = Date.now() - 10
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: w0 }) }))
+  const origRename = fs.renameSync
+  let failedHeldRename = false
+  fs.renameSync = function (src, dst) {
+    if (!failedHeldRename && String(dst) === HELD) { failedHeldRename = true; const e = new Error('simulated EBUSY'); e.code = 'EBUSY'; throw e }
+    return origRename.apply(fs, arguments)
+  }
+  leaveCreate()
+  await sleep(500)
+  fs.renameSync = origRename
+  delete ctx.sessionController.create
+  assert.equal(failedHeldRename, true)
+  assert.equal(calls.length, 0)
+  assert.equal(heldItems().length, 0)
+  assert.equal(batchFiles().length, 1)
+  const bLine = JSON.parse(fs.readFileSync(path.join(dir, batchFiles()[0]), 'utf8').trim().split('\n')[0])
+  assert.ok(bLine.__holdPending && bLine.__holdPending.account === 'alice' && bLine.__holdPending.cycle === 1, '待暂存决定随行持久化')
+  assert.equal(bLine.__holdPending.expected.member.sessionId, 's-alice')
+  // 工作期间 A2 入队，下一 tick 前 end
+  const a2At = Date.now()
+  fs.appendFileSync(INBOX, JSON.stringify(inboxEntry('r6p-a2', 'A2 工作中到', 'owner-to-alice', '主人', iso(a2At))) + '\n')
+  const endAt = Date.now() + 5
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, at: endAt, intervals: [{ cycle: 1, startedAt: iso(w0), endedAt: iso(endAt) }] }) }))
+  await sleep(1800)
+  await sleep(1800)
+  const ac = calls.filter((a) => a.sessionId === 's-alice')
+  assert.equal(ac.length, 1, '同周期只放一条')
+  assert.match(ac[0].content[0].text, /A1 先到/)
+  const hh = heldItems()
+  assert.equal(hh.length, 1)
+  assert.equal(hh[0].text, 'A2 工作中到')
+  assert.equal(hh[0].cycle, 1)
+  assert.equal(readJson(HELD).cycleSeen.alice, 1)
+  assert.equal(batchFiles().length, 0)
+})
+
+test('取件前 I/O 故障：inbox rename / 目录 readdir EBUSY 本轮暂缓释放，恢复后先放较早', async () => {
+  const setupNewerHeld = () => {
+    resetAll()
+    writeJson(ROOMS, roomOwneralice())
+    const t0 = Date.now() - 4000
+    const endAt = Date.now() - 1500
+    writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, at: endAt, intervals: [{ cycle: 1, startedAt: iso(t0), endedAt: iso(endAt) }] }) }))
+    const newer = heldItem('r6io-new', '较新已held', { at: iso(t0 + 2000), heldAt: iso(t0 + 2100), inboxId: 'r6io-new-in', cycle: 1 })
+    writeJson(HELD, heldDoc([newer], { alice: false }, { alice: 0 }))
+    return { olderAt: iso(t0 + 100) }
+  }
+  // A) inbox.jsonl rename EBUSY
+  let { olderAt } = setupNewerHeld()
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('r6io-ren-old', '较早-rename', 'owner-to-alice', '主人', olderAt)) + '\n')
+  const origRename = fs.renameSync
+  let renameFailCount = 0
+  fs.renameSync = function (src, dst) {
+    if (String(src) === INBOX) { renameFailCount++; const e = new Error('simulated EBUSY'); e.code = 'EBUSY'; throw e }
+    return origRename.apply(fs, arguments)
+  }
+  try { await sleep(1800) } finally { fs.renameSync = origRename }
+  assert.ok(renameFailCount >= 1)
+  assert.equal(calls.length, 0, 'inbox 取件失败本轮不能先放较新')
+  assert.equal(heldItems().length, 1)
+  await sleep(1800)
+  await sleep(1800)
+  const acA = calls.filter((a) => a.sessionId === 's-alice')
+  assert.equal(acA.length, 1)
+  assert.match(acA[0].content[0].text, /较早-rename/)
+  assert.deepEqual(heldItems().map((x) => x.text), ['较新已held'])
+  // B) 目录 readdirSync EBUSY
+  ;({ olderAt } = setupNewerHeld())
+  const oldBatch = path.join(dir, 'inbox.jsonl.batch-001-alice-old')
+  fs.writeFileSync(oldBatch, JSON.stringify(inboxEntry('r6io-dir-old', '较早-readdir', 'owner-to-alice', '主人', olderAt)) + '\n')
+  const origReaddir = fs.readdirSync
+  let readdirFailCount = 0
+  fs.readdirSync = function (p, ...rest) {
+    if (typeof p === 'string' && path.resolve(p).toLowerCase() === path.resolve(dir).toLowerCase()) { readdirFailCount++; const e = new Error('simulated EBUSY'); e.code = 'EBUSY'; throw e }
+    return origReaddir.call(fs, p, ...rest)
+  }
+  try { await sleep(1800) } finally { fs.readdirSync = origReaddir }
+  assert.ok(readdirFailCount >= 1)
+  assert.equal(calls.length, 0, '目录读失败本轮不能先放较新')
+  assert.equal(heldItems().length, 1)
+  await sleep(1800)
+  await sleep(1800)
+  const acB = calls.filter((a) => a.sessionId === 's-alice')
+  assert.equal(acB.length, 1)
+  assert.match(acB[0].content[0].text, /较早-readdir/)
+  assert.deepEqual(heldItems().map((x) => x.text), ['较新已held'])
+})
+
+test('outbox 在途点名纳入账号排序：@bob0、@alice1 与 /api/say @alice2 同周期先放 1', async () => {
+  resetAll()
+  writeJson(ROOMS, { rooms: [{ id: 'default', name: '群聊', members: [
+    { kind: 'session', sessionId: 's-bob', label: 'Bob', alias: 'bob', cwd: home },
+    { kind: 'session', sessionId: 's-alice', label: 'Alice', alias: 'alice', cwd: home },
+  ] }] })
+  const a0 = Date.now() - 1000
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: a0 }) }))
+  const at1 = iso(a0 + 100), at2 = iso(a0 + 200)
+  fs.writeFileSync(path.join(dir, 'outbox.jsonl'), [
+    { id: 'r6ob-b0', room: 'default', from: '阿衡', text: '@bob 0', at: at1 },
+    { id: 'r6ob-a1', room: 'default', from: '阿衡', text: '@alice 1', at: at2 },
+  ].map((x) => JSON.stringify(x)).join('\n') + '\n')
+  await call(routes.get('/dsh-collab/api/say'), 'POST', { room: 'default', text: '@alice 2', from: '阿衡' })
+  const endAt = Date.now()
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, at: endAt, intervals: [{ cycle: 1, startedAt: iso(a0), endedAt: iso(endAt) }] }) }))
+  await sleep(1800)
+  await sleep(1800)
+  const aliceCalls = calls.filter((a) => a.sessionId === 's-alice')
+  assert.equal(aliceCalls.length, 1, '同周期只放最早一条（@alice 1）')
+  assert.match(aliceCalls[0].content[0].text, /@alice 1/)
+  const bobCalls = calls.filter((a) => a.sessionId === 's-bob')
+  assert.equal(bobCalls.length, 1)
+  const hh = heldItems()
+  assert.equal(hh.length, 1)
+  assert.match(hh[0].text, /@alice 2/)
+})
+
+test('同批按账号分开处理：B1 挂起时 A2 仍入队并释放旧 A1；新空闲消息持续到来也不饿死旧 A1', async () => {
+  // A) 同批 B1(prompt 挂起) + A2；A1 已暂存；A 在 working 时进批、后 end
+  resetAll()
+  writeJson(ROOMS, { rooms: [
+    { id: 'owner-to-alice', name: '私聊', members: [{ kind: 'session', sessionId: 's-alice', label: 'Alice', cwd: home }] },
+    { id: 'owner-to-bob', name: '私聊', members: [{ kind: 'session', sessionId: 's-bob', label: 'Bob', cwd: home }] },
+  ] })
+  const a0 = Date.now() - 4000
+  const endAt = Date.now() - 1000
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, at: endAt, intervals: [{ cycle: 1, startedAt: iso(a0), endedAt: iso(endAt) }] }) }))
+  writeJson(HELD, heldDoc([heldItem('r6x-a1', 'A1 旧暂存', { at: iso(a0 + 50), heldAt: iso(a0 + 60), inboxId: 'r6x-a1-in', cycle: 1 })], { alice: false }, { alice: 0 }))
+  let releaseBob = null
+  promptHook = async (a) => { if (a.sessionId === 's-bob') await new Promise((r) => { releaseBob = r }) }
+  fs.writeFileSync(INBOX, [
+    inboxEntry('r6x-b1', 'B1 挂起', 'owner-to-bob', '主人', iso()),
+    inboxEntry('r6x-a2', 'A2 工作中来', 'owner-to-alice', '主人', iso(a0 + 200)),
+  ].map((x) => JSON.stringify(x)).join('\n') + '\n')
+  await sleep(1800)
+  assert.ok(releaseBob, 'B1 prompt 应已挂起')
+  const aliceCalls = calls.filter((a) => a.sessionId === 's-alice')
+  assert.equal(aliceCalls.length, 1, 'A2 不能被同批 B1 的挂起阻塞，A1 应被释放')
+  assert.match(aliceCalls[0].content[0].text, /A1 旧暂存/)
+  assert.equal(heldItems().length, 1)
+  assert.equal(heldItems()[0].text, 'A2 工作中来')
+  if (releaseBob) releaseBob()
+  await sleep(300)
+  promptHook = null
+
+  // B) 每 tick 给 A 一条新空闲消息（连续 6 tick 直投 6 条），旧 A1 不能等空 tick
+  resetAll()
+  writeJson(ROOMS, roomOwneralice())
+  const b0 = Date.now() - 4000, endB = Date.now() - 1000
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, at: endB, intervals: [{ cycle: 1, startedAt: iso(b0), endedAt: iso(endB) }] }) }))
+  writeJson(HELD, heldDoc([heldItem('r6x-old', 'A1 旧暂存', { at: iso(b0 + 100), heldAt: iso(b0 + 110), inboxId: 'r6x-old-in', cycle: 1 })], { alice: false }, { alice: 0 }))
+  for (let k = 1; k <= 6; k++) {
+    fs.appendFileSync(INBOX, JSON.stringify(inboxEntry('r6x-new' + k, '新空闲消息' + k, 'owner-to-alice', '主人', iso())) + '\n')
+    await sleep(1600)
+  }
+  const ac = calls.filter((a) => a.sessionId === 's-alice')
+  assert.equal(ac.length, 7, '6 条新消息 + 旧 A1 都应在 6 个 tick 内送出')
+  assert.ok(ac.some((a) => /A1 旧暂存/.test(a.content[0].text)), '旧 A1 不能等到空 tick')
+  assert.equal(heldItems().length, 0)
 })
 
 test('重启恢复：逐条记处理中/终态；已解决行移出批次，中断行写 unknown 不回投', async () => {
