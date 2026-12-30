@@ -2,8 +2,9 @@
 
 ## 未发布
 
-- 新功能：工作中暂存（配合 AgentsFront 工作钩子）—— 读取同目录 `work-state.json`（version:1；只认 `state: working` 且有未过期 lease 的账号）：收件人 working 时，私聊 inbox（`owner-to-<账号>`）与群聊/@ 目标不 dispatch、不叫醒，写入 `held.json`（含 account/scope/room/from/at/member/原 inbox 行；供 AgentsFront 总览显示）。私聊暂存回执写 `reason: held`（ok:false，不回传正文）。working→idle 或租约过期时按持久化 working 标记只释放**最早 1 条**（私聊走原 inbox 投递/回执/去重；群聊按原房间/成员重新 dispatch 指定目标）；其余留到下一次 working→idle；空闲时新消息直接投递；同账号多 lease/并发不误释放；缺失或坏 `work-state.json` 按未 working 处理（正常投递，不扣消息）。`work-state.json` 只读，坏 `held.json` 安全当作空队列。改完需重启 DSH 生效。
-- 测试：新增 `test/work-hold.test.mjs` 3 项（私聊暂存→只放第一条→空闲直投→再 working 后放第二条；群聊 working 成员暂存/其他成员正常/@桥成员按 bridge key 暂存；过期租约释放旧暂存 + 坏 work-state 正常投递）；13 个测试文件、共 88 项。
+- 新功能：工作中暂存（配合 AgentsFront 工作钩子）—— 读取同目录 `work-state.json`（version:1；严格校验并与 AgentsFront 同口径，含 cycle/intervals）：收件人 working 或到达时间/周期落在工作区间时，私聊 inbox（`owner-to-<账号>`）与群聊/@ 目标不 dispatch、不叫醒，写入 `held.json`（含 account/scope/room/from/at/member/原 inbox 行/status/cycle；供 AgentsFront 总览显示）。私聊暂存回执写 `reason: held`（ok:false，不回传正文）。按持久化 `cycleSeen` 在 working→idle（含过期）只释放**最早 1 条**（私聊先核对原目标/当前唯一成员/接收账号，目标变化或歧义保留并写 warning，不广播不强投；群聊按 sessionId/桥身份匹配，alias 改动不丢；缺失/歧义同样保留告警）；释放状态机 releasing/held/failed/unknown：成功才清，确定失败保留可重试，未知/中断不盲重投，失败/告警在总览可见。inbox 改为可恢复批次 `inbox.jsonl.batch-*`（失败行保留，其他成员消息照常投）；同 id/deliveryId 已在 held 时所有直投路径跳过；坏或旧版本 held.json 拒写保原件并写 `held-errors.log`；work-state 坏/无效账号：新消息按约直投，旧暂存不误释放；同账号多 lease/并发不误释放。改完需重启 DSH 生效。
+- 复核修复（首轮复核后）：释放前目标/账号核对（私聊目标被换掉不投给新成员；群聊同 session 改 alias 仍能释放；目标缺失/歧义保留 + warning）；inbox 批次可恢复 + held 坏文件拒写保原件 + 告警；释放状态机与失败保留；周期/区间持久化与跨 await 逐目标重查；work-state 严格校验与前端一致；总览 held 排序 at→heldAt 与状态/告警展示（AgentsFront 侧同步）。
+- 测试：`test/work-hold.test.mjs` 7 项（私聊暂存/单条释放/空闲直投/再 working；群聊与 bridge key；过期释放、坏 work-state 直投、prompt 拒绝保留 failed 并下一周期重试；私聊目标换成 Bob 保留告警、目标恢复后释放、群聊改 alias 不丢、unknown 不自动重投；held 写 rename 失败 batch 保留与其他成员正常投 + 坏 held v2 保原件告警 + 恢复；全局同 deliveryId 去重；短周期 start/end、同间隔 inbox 两条、跨 await 重查、删 lease.id 直投、坏一轮不误释放）；13 个测试文件、共 92 项。
 
 ## v0.1.5 — 2026-12-30
 

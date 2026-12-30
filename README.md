@@ -13,7 +13,7 @@ DSH（DeepSeek Harness）的**本机群聊 / 跨会话投递插件**：一个网
 - **点名规则**：消息开头写 `@名字`，名字后面要跟空格或标点才算叫醒；只认第一个名字、长名字优先；正文中间的 `@` 只是文字；AI/成员不点名只落库；跳数上限 5，同房间空闲 2 分钟归零
 - **外部桥成员**：只在被点名时投递，不参与未点名的 DSH 全员广播；`@GPT你好` 这类没边界的写法会提示加空格、不广播
 - **inbox 消费回执**：`inbox.jsonl` 里同一条 `id` 被取多次也只投一次（持久记住成功过的 id，重启不重投）；回执写 `inbox-receipts.jsonl`，只记 id / 房间 / 结果，不写正文
-- **工作中暂存**：读取同目录 `work-state.json`（由 AgentsFront 工作钩子写）：收件人处于 working（有未过期 lease）时，私聊 inbox 与群聊/@ 目标不 dispatch、不叫醒，消息写入 `held.json`（带来源/房间/目标/正文，供 AgentsFront 总览显示）；working→idle（或租约过期）只把最早 1 条按原路投递（私聊写正常回执），其余留在暂存区等下一次 working→idle；空闲时新消息直接投递。`work-state.json` 缺失/坏数据按未 working 处理（正常投递，不扣消息）
+- **工作中暂存**：读取同目录 `work-state.json`（由 AgentsFront 工作钩子写；与 AgentsFront 同一套严格校验：version/keys/leases/lease.id/ttlMs/cycle/intervals 等，任一字段坏该账号按无效处理）：收件人处于 working（有有效 lease）或消息到达时间/周期落在工作区间内时，私聊 inbox 与群聊/@ 目标不 dispatch、不叫醒，消息写入 `held.json`（含来源/房间/目标/正文/到达时间/周期；供 AgentsFront 总览显示）；按持久化周期进度 `cycleSeen`，只在 working→idle（含租约过期）时释放最早 1 条（私聊先核对原目标/当前唯一成员/接收账号，目标变化或歧义保留并写 warning，不广播不强投；群聊同 session 改 alias 仍按 sessionId 认目标）；释放用状态机（releasing/held/failed/unknown），成功才清、确定失败保留可重试、未知/中断不盲重投；空闲时新消息直投。坏或旧版本 `held.json` 拒写保原件并写 `held-errors.log`；inbox 用可恢复批次 `inbox.jsonl.batch-*`（逐行处理，失败行留在 batch）；同 id/deliveryId 已在 held 时任何直投路径都跳过
 - **私聊房间**：`owner-dm`、`owner-to-<账号id>`——不广播，只投给房间成员；调用方（如 AgentsFront）负责写 inbox 与房间成员
 - **独立页面**：`serve.mjs` 启动 `http://127.0.0.1:47832/`（端口可用环境变量 `COLLAB_PORT` 改），适合单独开浏览器看/发言
 
@@ -117,6 +117,8 @@ inbox-receipts.jsonl  消费回执（id / 房间 / 结果，不记正文）
 inbox-receipts-errors.log
 work-state.json       工作钩子状态（AgentsFront `presence hook` 写；本插件只读）
 held.json             工作中暂存队列（本插件写；AgentsFront 总览只读显示）
+inbox.jsonl.batch-*   可恢复的 inbox 批次（逐行处理；失败/未解决的行留在 batch）
+held-errors.log       held.json/inbox 暂存失败告警（追加写）
 codex.json / qwen.json / antigravity.json      桥配置
 qwen-sessions.json / antigravity-sessions.json  未固定 sessionId 时的会话指针
 qwen.log / antigravity.log                      桥日志
@@ -133,7 +135,7 @@ qwen.log / antigravity.log                      桥日志
 npm test
 ```
 
-13 个测试文件、共 **88 项**（plugin / mention / routing / codex / codex-prompt / qwen / antigravity / inbox / inbox-from / inbox-receipt / inbox-receipt-cap / readme-template-copy / work-hold）。除 `readme-template-copy`（LF/CRLF 两例）需要 Windows PowerShell 5.1（其他平台自动跳过）外，其余全部使用临时 `DSH_HOME` 与假 runner，不调用真实的 Codex / Qwen / agy，不消耗配额、不碰真实会话。
+13 个测试文件、共 **92 项**（plugin / mention / routing / codex / codex-prompt / qwen / antigravity / inbox / inbox-from / inbox-receipt / inbox-receipt-cap / readme-template-copy / work-hold）。除 `readme-template-copy`（LF/CRLF 两例）需要 Windows PowerShell 5.1（其他平台自动跳过）外，其余全部使用临时 `DSH_HOME` 与假 runner，不调用真实的 Codex / Qwen / agy，不消耗配额、不碰真实会话。
 
 ## 作者与声明
 
