@@ -20,6 +20,7 @@ const RECEIPTS = path.join(dir, 'inbox-receipts.jsonl')
 const HELD = path.join(dir, 'held.json')
 const WORK = path.join(dir, 'work-state.json')
 const HELD_ERRORS = path.join(dir, 'held-errors.log')
+const INBOX_PROGRESS = path.join(dir, 'inbox-progress.json')
 fs.writeFileSync(INBOX, '')
 fs.writeFileSync(MSGS, '')
 fs.writeFileSync(ROOMS, JSON.stringify({ rooms: [] }))
@@ -27,11 +28,12 @@ fs.writeFileSync(ROOMS, JSON.stringify({ rooms: [] }))
 const calls = []
 let promptHook = null
 const routes = new Map()
+const disposers = []
 const ctx = {
   get: () => ({ requestRejection: () => undefined }),
   webServer: { register: (r) => { routes.set(r.path, r); return () => {} } },
   sessionController: { async prompt(a) { if (promptHook) await promptHook(a); calls.push(a) } },
-  effect: (fn) => fn(),
+  effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d); return d },
 }
 plugin.apply(ctx)
 
@@ -83,7 +85,7 @@ function resetAll() {
   calls.length = 0
   promptHook = null
   for (const f of batchFiles()) { try { fs.unlinkSync(path.join(dir, f)) } catch { } }
-  for (const p of [INBOX, RECEIPTS, HELD, WORK, HELD_ERRORS]) { try { fs.unlinkSync(p) } catch { } }
+  for (const p of [INBOX, RECEIPTS, HELD, WORK, HELD_ERRORS, INBOX_PROGRESS]) { try { fs.unlinkSync(p) } catch { } }
   fs.writeFileSync(INBOX, '')
   fs.writeFileSync(MSGS, '')
   writeJson(ROOMS, { rooms: [] })
@@ -244,7 +246,7 @@ test('释放前核对目标：私聊目标换成 Bob 时保留并告警不强投
   assert.equal(held.length, 1)
   assert.equal(held[0].status, 'held')
   assert.match(held[0].warning, /目标已变化/)
-  assert.ok(!readJson(HELD).cycleSeen.alice < 1)
+  assert.equal(readJson(HELD).cycleSeen.alice, 1)
 
   // 目标恢复正常 → 下一周期释放成功
   writeJson(ROOMS, roomOwneralice())
@@ -431,4 +433,320 @@ test('短工作周期：周期/到达区间持久化，不依赖轮询采样；�
   await sleep(1800)
   assert.equal(calls.length, 1, '恢复后只放一条')
   assert.equal(heldItems().length, 1)
+})
+
+test('入队固定预期身份：私聊目标变更/Codex 线程变更保留告警；sc.create await 期间 start 也暂存', async () => {
+  // 1) 写 inbox（发送方 expected 固定 Alice）后、首个 tick 前把唯一成员换成 Bob
+  resetAll()
+  const s0 = Date.now() - 100
+  writeJson(ROOMS, roomOwneralice())
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { startedAt: s0 }) }))
+  const aliceMember = { kind: 'session', sessionId: 's-alice', label: 'Alice', cwd: home }
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('dmE1', '固定预期私聊', 'owner-to-alice', '主人', iso(), { expected: { room: 'owner-to-alice', account: 'alice', member: aliceMember } })) + '\n')
+  writeJson(ROOMS, { rooms: [{ id: 'owner-to-alice', name: '私聊', members: [{ kind: 'session', sessionId: 's-bob', label: 'Bob', cwd: home }] }] })
+  writeJson(WORK, workDoc({
+    alice: working('alice', ['id:alice', 'session:s-alice'], { startedAt: s0 }),
+    bob: working('bob', ['id:bob', 'session:s-bob'], { startedAt: s0 }),
+  }))
+  await sleep(1800)
+  let held = heldItems()
+  assert.equal(held.length, 1)
+  assert.equal(held[0].expected.member.sessionId, 's-alice', '发送入队时固定预期身份')
+  assert.equal(calls.length, 0)
+  // Alice end，Bob 仍 working：释放必须 blocked（保留告警，不强投 Bob）
+  writeJson(WORK, workDoc({
+    alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: s0, at: Date.now() }),
+    bob: working('bob', ['id:bob', 'session:s-bob'], { startedAt: s0 }),
+  }))
+  await sleep(1800)
+  held = heldItems()
+  assert.equal(held.length, 1, '目标变化不能删条也不能投')
+  assert.equal(held[0].status, 'held')
+  assert.match(held[0].warning, /目标已变化/)
+  assert.equal(calls.length, 0)
+
+  // 2) Codex 私聊：暂存时 T1，释放前只把 codex.json primary.threadId 改为 T2
+  resetAll()
+  const THREAD1 = '11111111-2222-4333-8444-555555555551'
+  const THREAD2 = '11111111-2222-4333-8444-555555555552'
+  const codexCfg = (tid) => JSON.stringify({ enabled: true, targets: { primary: { threadId: tid, exe: process.execPath } }, allowAgents: false, agentCooldownMs: 0, timeoutMs: 15000, maxChars: 8000 })
+  fs.writeFileSync(path.join(dir, 'codex.json'), codexCfg(THREAD1))
+  const c0 = Date.now() - 100
+  writeJson(ROOMS, { rooms: [{ id: 'owner-to-codex', name: '私聊', members: [{ kind: 'codex', alias: 'Coder', label: 'Coder', target: 'primary' }] }] })
+  writeJson(WORK, workDoc({ codex: working('codex', ['id:codex', 'bridge:codex:primary'], { startedAt: c0 }) }))
+  const codexMember = { kind: 'codex', alias: 'Coder', label: 'Coder', target: 'primary', threadId: THREAD1 }
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('dmC1', '固定线程私聊', 'owner-to-codex', '主人', iso(), { expected: { room: 'owner-to-codex', account: 'codex', member: codexMember } })) + '\n')
+  await sleep(1800)
+  assert.equal(heldItems().length, 1)
+  assert.equal(heldItems()[0].expected.member.threadId, THREAD1)
+  fs.writeFileSync(path.join(dir, 'codex.json'), codexCfg(THREAD2))
+  writeJson(WORK, workDoc({ codex: idle('codex', ['id:codex', 'bridge:codex:primary'], { cycle: 1, startedAt: c0, at: Date.now() }) }))
+  await sleep(1800)
+  held = heldItems()
+  assert.equal(held.length, 1, '线程变了不能投')
+  assert.equal(held[0].status, 'held')
+  assert.match(held[0].warning, /线程已变化/)
+  assert.equal(calls.length, 0)
+
+  // 3) sc.create 的 await 期间对方 start working → 实际发放前再查，暂存而不是 prompt
+  resetAll()
+  writeJson(ROOMS, { rooms: [{ id: 'default', name: '群聊', members: [{ kind: 'session', sessionId: 's-slow', label: 'Slow', alias: 'Slow', cwd: home }] }] })
+  let releaseCreate = null
+  let createEntered = null
+  const createStarted = new Promise((resolve) => { createEntered = resolve })
+  ctx.sessionController.create = async () => { createEntered(); await new Promise((r) => { releaseCreate = r }) }
+  const sent = call(routes.get('/dsh-collab/api/say'), 'POST', { room: 'default', text: '@Slow 在吗', from: '主人' })
+  await createStarted
+  const w0 = Date.now() - 50
+  writeJson(WORK, workDoc({ slow: working('slow', ['id:slow', 'session:s-slow'], { startedAt: w0 }) }))
+  releaseCreate()
+  await sent
+  assert.equal(calls.length, 0, 'await 期间进入 working 不能 prompt')
+  held = heldItems()
+  assert.equal(held.length, 1)
+  assert.equal(held[0].account, 'slow')
+  assert.equal(held[0].scope, 'group')
+  delete ctx.sessionController.create
+  writeJson(WORK, workDoc({ slow: idle('slow', ['id:slow', 'session:s-slow'], { cycle: 1, startedAt: w0, at: Date.now() }) }))
+  await sleep(1800)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].sessionId, 's-slow')
+  assert.equal(heldItems().length, 0)
+})
+
+test('周期额度：空轮不借、两次 start 前未取件可逐轮释放、同周期乱序按到达时间先放旧条', async () => {
+  // 1) 第1轮放完；第2轮空；第3轮2条 → 只放1条
+  resetAll()
+  writeJson(ROOMS, roomOwneralice())
+  const a0 = Date.now() - 100
+  let intervals = []
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: a0 }) }))
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('cq1', '第一轮', 'owner-to-alice', '主人', iso())) + '\n')
+  await sleep(1800)
+  assert.equal(heldItems().length, 1)
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: a0, intervals: [{ cycle: 1, startedAt: iso(a0), endedAt: iso() }] }) }))
+  await sleep(1800)
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].content[0].text, /第一轮/)
+  // 第2轮无消息
+  const a2 = Date.now() - 50
+  intervals = [{ cycle: 1, startedAt: iso(a0), endedAt: iso(a2) }]
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 2, startedAt: a2, intervals }) }))
+  await sleep(1800)
+  const a2e = Date.now() - 20
+  intervals = [{ cycle: 1, startedAt: iso(a0), endedAt: iso(a2) }, { cycle: 2, startedAt: iso(a2), endedAt: iso(a2e) }]
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 2, at: Date.now(), intervals }) }))
+  await sleep(1800)
+  assert.equal(calls.length, 1)
+  // 第3轮两条
+  const a3 = Date.now() - 50
+  intervals.push({ cycle: 2, startedAt: iso(a2), endedAt: iso(a2e) })
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 3, startedAt: a3, intervals }) }))
+  const tA = Date.now()
+  fs.writeFileSync(INBOX, [inboxEntry('cq2', '第三轮甲', 'owner-to-alice', '主人', iso(tA)), inboxEntry('cq3', '第三轮乙', 'owner-to-alice', '主人', iso(tA + 100))].map((x) => JSON.stringify(x)).join('\n') + '\n')
+  await sleep(1800)
+  assert.equal(heldItems().length, 2)
+  assert.ok(heldItems().every((x) => x.cycle === 3))
+  intervals.push({ cycle: 3, startedAt: iso(a3), endedAt: iso() })
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 3, at: Date.now(), intervals }) }))
+  await sleep(1800)
+  assert.equal(calls.length, 2)
+  assert.match(calls[1].content[0].text, /第三轮甲/)
+  assert.equal(heldItems().length, 1)
+  await sleep(1800)
+  assert.equal(calls.length, 2, '空轮额度不能借给第3轮的第二条')
+
+  // 2) 首次轮询前连续两次 start→各一条→end：两条应各用各的周期逐轮释放
+  resetAll()
+  writeJson(ROOMS, roomOwneralice())
+  const m1s = Date.now() - 5000, m1e = m1s + 200, m2s = m1e + 200, m2e = Date.now() - 300
+  const idleCycle = (cycle, ivs) => ({ state: 'idle', since: iso(m2e), updatedAt: iso(m2e), keys: ['id:alice', 'session:s-alice'], label: null, cycle, intervals: ivs, leases: [] })
+  writeJson(WORK, workDoc({ alice: idleCycle(2, [{ cycle: 1, startedAt: iso(m1s), endedAt: iso(m1e) }, { cycle: 2, startedAt: iso(m2s), endedAt: iso(m2e) }]) }))
+  writeJson(HELD, heldDoc([
+    heldItem('p1', '第一周期', { cycle: 1, at: iso(m1s + 100), inboxId: 'pi1' }),
+    heldItem('p2', '第二周期', { cycle: 2, at: iso(m2s + 100), inboxId: 'pi2' }),
+  ], { alice: false }, { alice: 0 }))
+  await sleep(1800)
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].content[0].text, /第一周期/)
+  assert.equal(readJson(HELD).cycleSeen.alice, 1)
+  await sleep(1800)
+  assert.equal(calls.length, 2)
+  assert.match(calls[1].content[0].text, /第二周期/)
+  assert.equal(readJson(HELD).cycleSeen.alice, 2)
+  assert.equal(heldItems().length, 0)
+  await sleep(1800)
+  assert.equal(calls.length, 2)
+
+  // 3) 到达前的空轮不能借：第3轮才到两条（周期1、2为空）→ 只能放1条
+  resetAll()
+  writeJson(ROOMS, roomOwneralice())
+  const e1 = Date.now() - 8000, e2 = e1 + 200, e3 = e2 + 200, e4 = Date.now() - 300
+  writeJson(WORK, workDoc({ alice: idleCycle(3, [
+    { cycle: 1, startedAt: iso(e1), endedAt: iso(e2) },
+    { cycle: 2, startedAt: iso(e2), endedAt: iso(e3) },
+    { cycle: 3, startedAt: iso(e3), endedAt: iso(e4) },
+  ]) }))
+  writeJson(HELD, heldDoc([
+    heldItem('p3', '第三周期甲', { cycle: 3, at: iso(e3 + 100), inboxId: 'pi3' }),
+    heldItem('p4', '第三周期乙', { cycle: 3, at: iso(e3 + 200), inboxId: 'pi4' }),
+  ], { alice: false }, { alice: 0 }))
+  await sleep(1800)
+  assert.equal(calls.length, 1, '周期1/2为空，不能借给周期3的消息')
+  assert.equal(readJson(HELD).cycleSeen.alice, 3)
+  await sleep(1800)
+  assert.equal(calls.length, 1)
+  assert.equal(heldItems().length, 1)
+
+  // 4) 同一短周期 inbox 乱序写入（at 新→旧）：释放应按到达时间先放旧条
+  resetAll()
+  writeJson(ROOMS, roomOwneralice())
+  const w0 = Date.now() - 100
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: w0 }) }))
+  const tNew = Date.now(), tOld = tNew - 300
+  fs.writeFileSync(INBOX, [
+    inboxEntry('o-new', '较新', 'owner-to-alice', '主人', iso(tNew)),
+    inboxEntry('o-old', '较旧', 'owner-to-alice', '主人', iso(tOld)),
+  ].map((x) => JSON.stringify(x)).join('\n') + '\n')
+  await sleep(1800)
+  assert.equal(heldItems().length, 2)
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: w0, intervals: [{ cycle: 1, startedAt: iso(w0), endedAt: iso() }] }) }))
+  await sleep(1800)
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].content[0].text, /较旧/)
+  assert.equal(heldItems().length, 1)
+  assert.equal(heldItems()[0].text, '较新')
+})
+
+test('TTL：过期未 end 时区间内到达仍暂存；过期后到达的消息直投（按最后到期封存区间）', async () => {
+  // 1) 租约 1s；+200/300ms 到两条；首个 tick 在过期后、未 end → 仍暂存
+  resetAll()
+  writeJson(ROOMS, roomOwneralice())
+  const st = Date.now() - 20
+  const exp = st + 1000
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: st, expiresAtMs: exp }) }))
+  fs.writeFileSync(INBOX, [inboxEntry('t1', '到期前第一条', 'owner-to-alice', '主人', iso(st + 200)), inboxEntry('t2', '到期前第二条', 'owner-to-alice', '主人', iso(st + 300))].map((x) => JSON.stringify(x)).join('\n') + '\n')
+  await sleep(1800)
+  assert.equal(calls.length, 0, '过期后未 end 不能直投区间内的消息')
+  assert.equal(heldItems().length, 2)
+  assert.ok(heldItems().every((x) => x.cycle === 1))
+
+  // 2) +1.2/1.3s 过期后到、+2s 才 end：区间按最后到期封存 → 两条直投
+  resetAll()
+  writeJson(ROOMS, roomOwneralice())
+  const st2 = Date.now() - 1500
+  const exp2 = st2 + 1000
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, at: exp2 + 1000, intervals: [{ cycle: 1, startedAt: iso(st2), endedAt: iso(exp2) }] }) }))
+  fs.writeFileSync(INBOX, [inboxEntry('t3', '过期后第一条', 'owner-to-alice', '主人', iso(st2 + 1200)), inboxEntry('t4', '过期后第二条', 'owner-to-alice', '主人', iso(st2 + 1300))].map((x) => JSON.stringify(x)).join('\n') + '\n')
+  await sleep(1800)
+  assert.equal(calls.length, 2)
+  assert.equal(heldItems().length, 0)
+})
+
+test('升级迁移：旧 work-state/held（无 cycle/cycleSeen）无损读取并释放；按账号校验', async () => {
+  // 1) 旧格式（1274f03/9579259）work-state + held
+  resetAll()
+  writeJson(ROOMS, roomOwneralice())
+  const st = Date.now() - 5000
+  const exp = Date.now() + 600000
+  const legacyWork = { state: 'working', since: iso(st), updatedAt: iso(st), keys: ['id:alice', 'session:s-alice'], label: '旧任务', leases: [{ id: 'hook-old-1', label: '旧任务', ttlMs: 1800000, startedAt: iso(st), updatedAt: iso(st), expiresAt: iso(exp) }] }
+  writeJson(WORK, workDoc({ alice: legacyWork }))
+  const mkOld = (id, text, at) => ({
+    id, heldAt: iso(), at: iso(at), account: 'alice', scope: 'dm', room: 'owner-to-alice', roomName: '私聊', from: '主人', text, hops: 0,
+    member: { kind: 'session', sessionId: 's-alice', label: 'Alice', cwd: home },
+    inbox: { id: 'old-' + id, room: 'owner-to-alice', from: '主人', text, at: iso(at) },
+  })
+  writeJson(HELD, { version: 1, updatedAt: iso(), working: { alice: true }, items: [mkOld('old1', '旧暂存一', st + 1000), mkOld('old2', '旧暂存二', st + 2000)] })
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('n1', '升级后新消息', 'owner-to-alice', '主人', iso())) + '\n')
+  await sleep(1800)
+  let h = readJson(HELD)
+  assert.equal(h.items.length, 3)
+  assert.equal(h.items.find((x) => x.inbox.id === 'n1').cycle, 1)
+  // 升级后的 AgentsFront end：idle cycle1（旧区间按周期封存）
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, intervals: [{ cycle: 1, startedAt: iso(st), endedAt: iso() }] }) }))
+  await sleep(1800)
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].content[0].text, /旧暂存一/)
+  h = readJson(HELD)
+  assert.equal(h.items.length, 2)
+  assert.equal(h.cycleSeen.alice, 1)
+  assert.ok(Number.isSafeInteger(h.items[0].cycle))
+  assert.equal(h.items[0].status, 'held')
+  await sleep(1800)
+  assert.equal(calls.length, 1, '旧暂存也要等下一次 working→idle')
+
+  // 2) 按账号：Bob 记录坏（缺 lease.id）→ Bob 消息直投、Alice 仍暂存/释放
+  resetAll()
+  writeJson(ROOMS, { rooms: [
+    { id: 'owner-to-alice', name: '私聊', members: [{ kind: 'session', sessionId: 's-alice', label: 'Alice', cwd: home }] },
+    { id: 'owner-to-bob', name: '私聊', members: [{ kind: 'session', sessionId: 's-bob', label: 'Bob', cwd: home }] },
+  ] })
+  const badBob = working('bob', ['id:bob', 'session:s-bob'], { cycle: 1, startedAt: Date.now() - 100 })
+  delete badBob.leases[0].id
+  const wa = Date.now() - 100
+  writeJson(WORK, workDoc({
+    alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: wa }),
+    bob: badBob,
+  }))
+  fs.writeFileSync(INBOX, [inboxEntry('pa', '给Alice', 'owner-to-alice', '主人', iso()), inboxEntry('pb', '给Bob', 'owner-to-bob', '主人', iso())].map((x) => JSON.stringify(x)).join('\n') + '\n')
+  await sleep(1800)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].sessionId, 's-bob')
+  h = readJson(HELD)
+  assert.deepEqual(h.items.map((x) => x.inbox.id), ['pa'])
+  assert.equal(h.items[0].account, 'alice')
+  // Alice idle → 正常释放，Bob 坏记录不影响
+  writeJson(WORK, workDoc({
+    alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: wa, at: Date.now() }),
+    bob: badBob,
+  }))
+  await sleep(1800)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].sessionId, 's-alice')
+  assert.equal(heldItems().length, 0)
+})
+
+test('重启恢复：逐条记处理中/终态；已解决行移出批次，中断行写 unknown 不回投', async () => {
+  resetAll()
+  writeJson(ROOMS, roomOwneralice())
+  const dEnd = Date.now() - 1000
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: dEnd - 1000, at: dEnd }) }))
+  let hangCount = 0
+  promptHook = async () => {
+    hangCount++
+    if (hangCount === 2) await new Promise(() => { })
+  }
+  fs.writeFileSync(INBOX, [inboxEntry('r1', '重启第一条', 'owner-to-alice', '主人', iso()), inboxEntry('r2', '重启第二条', 'owner-to-alice', '主人', iso())].map((x) => JSON.stringify(x)).join('\n') + '\n')
+  await sleep(1800)
+  assert.equal(calls.length, 1, '第一条已发放')
+  assert.equal(hangCount, 2, '第二条处理中（prompt 挂起）')
+  const files1 = batchFiles()
+  assert.equal(files1.length, 1)
+  const left = fs.readFileSync(path.join(dir, files1[0]), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  assert.deepEqual(left.map((x) => x.id), ['r2'], '已解决的第一条已移出批次')
+  const prog1 = readJson(INBOX_PROGRESS)
+  assert.equal(Object.keys(prog1.active).length, 1)
+  assert.equal(prog1.active[Object.keys(prog1.active)[0]].id, 'r2')
+  // 停掉旧插件（模拟 DSH 重启），加载全新模块实例
+  for (const d of disposers.splice(0)) { try { d() } catch { } }
+  promptHook = null
+  const newCalls = []
+  const newDisposers = []
+  const ctx2 = {
+    get: () => ({ requestRejection: () => undefined }),
+    webServer: { register: () => () => {} },
+    sessionController: { async prompt(a) { newCalls.push(a) } },
+    effect: (fn) => { const dd = fn(); if (typeof dd === 'function') newDisposers.push(dd); return dd },
+  }
+  const fresh = (await import(new URL('../lib/index.js?restart=' + Date.now(), import.meta.url).href)).default
+  fresh.apply(ctx2)
+  await sleep(1800)
+  assert.equal(newCalls.length, 0, '重启后不能再次调用 prompt')
+  assert.equal(batchFiles().length, 0, '中断行不留在批次反复重试')
+  assert.equal(Object.keys(readJson(INBOX_PROGRESS).active).length, 0)
+  const rs = readReceipts().filter((r) => r.id === 'r2')
+  assert.ok(rs.some((r) => r.unknown === true && r.reason === 'interrupted'), 'r2 记 unknown 中断')
+  assert.equal(readReceipts().filter((r) => r.id === 'r1' && r.ok === true).length, 1)
+  assert.ok(fs.readFileSync(HELD_ERRORS, 'utf8').includes('inbox-interrupted'))
+  for (const d of newDisposers) { try { d() } catch { } }
 })
