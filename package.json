@@ -1,6 +1,6 @@
 {
   "name": "dsh-collab",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "DSH 本机群聊 / 跨会话投递插件：网页群聊 + 可选 Codex / Qwen Code / Antigravity 桥",
   "author": "Thomas-Binzheng-Wu",
   "license": "MIT",
@@ -34,7 +34,7 @@
     }
   },
   "scripts": {
-    "test": "node --test test/antigravity.test.mjs test/codex-prompt.test.mjs test/codex.test.mjs test/inbox-from.test.mjs test/inbox-receipt-cap.test.mjs test/inbox-receipt.test.mjs test/inbox.test.mjs test/mention.test.mjs test/plugin.test.mjs test/qwen.test.mjs test/routing.test.mjs"
+    "test": "node --test test/antigravity.test.mjs test/codex-prompt.test.mjs test/codex.test.mjs test/inbox-from.test.mjs test/inbox-receipt-cap.test.mjs test/inbox-receipt.test.mjs test/inbox.test.mjs test/mention.test.mjs test/plugin.test.mjs test/qwen.test.mjs test/readme-template-copy.test.mjs test/routing.test.mjs"
   },
   "engines": {
     "node": ">=20"

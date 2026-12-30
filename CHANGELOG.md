@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.4 — 2026-12-30
+
+- 修复：README 配置模板复制命令的防覆盖判断改用 `Test-Path -LiteralPath`（`DSH_HOME` 路径含 `[102]` 这类方括号时不再被 `Test-Path` 当成通配符，重跑不会覆盖已有的 rooms/codex/qwen/antigravity 四份配置）；新增 `test/readme-template-copy.test.mjs` 回归（Windows PowerShell 5.1，其他平台跳过）。
+- 安全默认：自动审批必须显式开启——Qwen `approvalMode` 省略时按 `default`（不再回退 `yolo`）；Antigravity `dangerouslySkipPermissions` 省略时按 `false`（不再加 `--dangerously-skip-permissions`）。显式写 `yolo` / `true` 的旧配置行为不变；README 同步说明，测试补充省略/显式两组用例。
+- 测试：12 个测试文件、84 项（新增 3 项：README 方括号路径防覆盖 1 项、Qwen / Antigravity 省略字段安全默认各 1 项）。
+
 ## v0.1.3 — 2026-12-30
 
 - 模板：改为安全默认（仅所有者来源、不自动审批）——Codex / Qwen / Antigravity 三个模板 `allowAgents: false`、`agentCooldownMs: 60000`；Qwen `approvalMode: "default"`、Antigravity `dangerouslySkipPermissions: false`。README 写明开启成员唤起（`allowAgents: true`）、自动审批（`yolo` / `dangerouslySkipPermissions: true`）与取消冷却（`agentCooldownMs: 0`）的做法和风险提示，并说明不写 `approvalMode` 时桥默认按 `yolo` 处理。

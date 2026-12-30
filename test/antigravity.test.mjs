@@ -311,3 +311,16 @@ test('runAntigravityTurn：超长拒绝；exe/工作区缺失报错', async () =
   await assert.rejects(() => bridge.runAntigravityTurn({ dir: DIR, target: { workspace: WS, exe: path.join(home, 'nope.exe') }, roomId: 'default', roomName: '群聊', from: '阿衡', text: 'hi' }), /不存在/)
   await assert.rejects(() => bridge.runAntigravityTurn({ dir: DIR, target: { workspace: path.join(home, 'nows'), exe: FAKE_AGY }, roomId: 'default', roomName: '群聊', from: '阿衡', text: 'hi' }), /工作区不存在/)
 })
+
+test('安全默认：省略 dangerouslySkipPermissions 时不加跳过权限；显式 true 才加', async () => {
+  reset()
+  await bridge.runAntigravityTurn({ dir: DIR, target: { workspace: WS, exe: FAKE_AGY }, roomId: 'owner-to-gemini', roomName: '私聊', from: '主人', text: '你好', privateRoom: true })
+  assert.equal(agyCalls.length, 1)
+  assert.equal(agyCalls[0].args.includes('--dangerously-skip-permissions'), false)
+  reset()
+  await bridge.runAntigravityTurn({ dir: DIR, target: { workspace: WS, exe: FAKE_AGY, dangerouslySkipPermissions: false }, roomId: 'owner-to-gemini', roomName: '私聊', from: '主人', text: '你好', privateRoom: true })
+  assert.equal(agyCalls[0].args.includes('--dangerously-skip-permissions'), false)
+  reset()
+  await bridge.runAntigravityTurn({ dir: DIR, target: { workspace: WS, exe: FAKE_AGY, dangerouslySkipPermissions: true }, roomId: 'owner-to-gemini', roomName: '私聊', from: '主人', text: '你好', privateRoom: true })
+  assert.equal(agyCalls[0].args.includes('--dangerously-skip-permissions'), true)
+})

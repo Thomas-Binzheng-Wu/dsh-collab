@@ -347,3 +347,14 @@ test('固定 target.sessionId：私聊/群聊/成员私聊都 --resume 同一条
     else fs.rmSync(statePath, { force: true })
   }
 })
+
+test('安全默认：省略 approvalMode 时不自动审批（--approval-mode default）；显式 yolo 才传 yolo', async () => {
+  reset()
+  await bridge.runQwenTurn({ dir: DIR, target: { workspace: WS, node: process.execPath, entry: FAKE_ENTRY }, roomId: 'owner-to-qwen', roomName: '私聊', from: '主人', text: '你好', privateRoom: true })
+  assert.equal(qwenCalls.length, 1)
+  assert.equal(qwenCalls[0].args[qwenCalls[0].args.indexOf('--approval-mode') + 1], 'default')
+  reset()
+  await bridge.runQwenTurn({ dir: DIR, target: { workspace: WS, node: process.execPath, entry: FAKE_ENTRY, approvalMode: 'yolo' }, roomId: 'owner-to-qwen', roomName: '私聊', from: '主人', text: '你好', privateRoom: true })
+  assert.equal(qwenCalls.length, 1)
+  assert.equal(qwenCalls[0].args[qwenCalls[0].args.indexOf('--approval-mode') + 1], 'yolo')
+})
