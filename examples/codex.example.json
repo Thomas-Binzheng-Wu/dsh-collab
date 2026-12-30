@@ -1,0 +1,13 @@
+{
+  "enabled": true,
+  "targets": {
+    "primary": {
+      "threadId": "<Codex 线程 UUID>",
+      "exe": "C:/path/to/codex.exe"
+    }
+  },
+  "allowAgents": false,
+  "agentCooldownMs": 60000,
+  "timeoutMs": 15000,
+  "maxChars": 8000
+}

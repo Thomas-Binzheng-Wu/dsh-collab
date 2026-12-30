@@ -1,0 +1,35 @@
+{
+  "rooms": [
+    {
+      "id": "default",
+      "name": "群聊",
+      "members": [
+        {
+          "kind": "session",
+          "sessionId": "<DSH 会话 id>",
+          "label": "Alice",
+          "alias": "Alice",
+          "cwd": "C:/path/to/Alice-workspace"
+        },
+        {
+          "kind": "codex",
+          "alias": "GPT",
+          "label": "GPT",
+          "target": "primary"
+        },
+        {
+          "kind": "qwen",
+          "alias": "千问",
+          "label": "千问",
+          "target": "primary"
+        },
+        {
+          "kind": "antigravity",
+          "alias": "基米",
+          "label": "基米",
+          "target": "primary"
+        }
+      ]
+    }
+  ]
+}

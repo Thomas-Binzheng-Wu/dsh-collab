@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "enabled": true,
+  "targets": {
+    "primary": {
+      "workspace": "C:/path/to/qwen-workspace",
+      "runtimeDir": "C:/path/to/Qwen Code Desktop/runtime/qwen-code",
+      "model": "qwen4-max",
+      "approvalMode": "yolo",
+      "timeoutMs": 180000,
+      "maxChars": 12000,
+      "maxReplyChars": 8000,
+      "accountId": "qwen",
+      "agentName": "千问",
+      "agentsFrontCli": "C:/path/to/dsh-Agentsfront/agent.mjs",
+      "sessionId": ""
+    }
+  },
+  "allowAgents": true,
+  "agentCooldownMs": 60000
+}
