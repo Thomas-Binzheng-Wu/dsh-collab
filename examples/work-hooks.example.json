@@ -1,0 +1,12 @@
+{
+  "enabled": true,
+  "agentsFront": "E:/AgentsFront",
+  "ttlMs": 600000,
+  "heartbeatMs": 120000,
+  "labels": {
+    "dsh": "DSH 回合",
+    "codex": "Codex 回合",
+    "qwen": "Qwen 回合",
+    "antigravity": "Antigravity 回合"
+  }
+}
