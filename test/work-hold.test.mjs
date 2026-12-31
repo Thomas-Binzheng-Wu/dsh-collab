@@ -1354,6 +1354,132 @@ test('同批按账号分开处理：B1 挂起时 A2 仍入队并释放旧 A1；�
   assert.equal(heldItems().length, 0)
 })
 
+
+test('直接取件暂存写失败也持久化待暂存决定（取件前已 start，非 sc.create 路径）', async () => {
+  resetAll()
+  const aliceMember = { kind: 'session', sessionId: 's-alice', label: 'Alice', cwd: home }
+  writeJson(ROOMS, { rooms: [{ id: 'owner-to-alice', name: '私聊', members: [aliceMember] }] })
+  const startAt = Date.now() - 500
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: startAt }) }))
+  fs.writeFileSync(INBOX, JSON.stringify(inboxEntry('r7d-a1', 'A1 取件前已start', 'owner-to-alice', '主人', iso(startAt - 500), { expected: { room: 'owner-to-alice', account: 'alice', member: aliceMember } })) + '\n')
+  const origRename = fs.renameSync
+  let failedCount = 0
+  fs.renameSync = function (src, dst) {
+    if (String(dst) === HELD) { failedCount++; const e = new Error('simulated EBUSY'); e.code = 'EBUSY'; throw e }
+    return origRename.apply(fs, arguments)
+  }
+  try { await sleep(1800) } finally { fs.renameSync = origRename }
+  assert.ok(failedCount >= 1)
+  assert.equal(calls.length, 0)
+  assert.equal(heldItems().length, 0)
+  assert.equal(batchFiles().length, 1)
+  const bLine = JSON.parse(fs.readFileSync(path.join(dir, batchFiles()[0]), 'utf8').trim().split('\n')[0])
+  assert.ok(bLine.__holdPending && bLine.__holdPending.account === 'alice' && bLine.__holdPending.cycle === 1, '直接取件暂存失败应保留待暂存决定')
+  assert.equal(bLine.__holdPending.expected.member.sessionId, 's-alice')
+  const a2At = Date.now() - 5
+  fs.appendFileSync(INBOX, JSON.stringify(inboxEntry('r7d-a2', 'A2 工作中到', 'owner-to-alice', '主人', iso(a2At))) + '\n')
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, at: Date.now(), intervals: [{ cycle: 1, startedAt: iso(startAt), endedAt: iso(Date.now()) }] }) }))
+  await sleep(1800)
+  await sleep(1800)
+  const ac = calls.filter((a) => a.sessionId === 's-alice')
+  assert.equal(ac.length, 1)
+  assert.match(ac[0].content[0].text, /A1 取件前已start/)
+  const hh = heldItems()
+  assert.equal(hh.length, 1)
+  assert.equal(hh[0].text, 'A2 工作中到')
+})
+
+test('outbox 可恢复：读临时文件 EBUSY 不丢；暂存写失败只重入队列不重复群记录；慢 Bob 不阻塞 Alice', async () => {
+  const groupRooms = { rooms: [
+    { id: 'owner-to-alice', name: '私聊', members: [{ kind: 'session', sessionId: 's-alice', label: 'Alice', cwd: home }] },
+    { id: 'g', name: '群聊', members: [
+      { kind: 'session', sessionId: 's-bob', label: 'Bob', alias: 'bob', cwd: home },
+      { kind: 'session', sessionId: 's-alice', label: 'Alice', alias: 'alice', cwd: home },
+    ] },
+  ] }
+  const putOutbox = (id, text, at) => fs.appendFileSync(path.join(dir, 'outbox.jsonl'), JSON.stringify({ id, room: 'g', from: 'carol', text, at }) + '\n')
+  // A) outbox .take 读 EBUSY
+  resetAll()
+  writeJson(ROOMS, groupRooms)
+  const a0 = Date.now() - 1000
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: a0 }) }))
+  putOutbox('r7o-read', '@alice 读恢复', iso(a0 + 100))
+  const origRead = fs.readFileSync
+  let readFails = 0
+  fs.readFileSync = function (p, ...rest) {
+    if (typeof p === 'string' && p.includes('outbox.jsonl.take-')) { readFails++; const e = new Error('simulated EBUSY'); e.code = 'EBUSY'; throw e }
+    return origRead.call(fs, p, ...rest)
+  }
+  try { await sleep(1800) } finally { fs.readFileSync = origRead }
+  assert.ok(readFails >= 1)
+  assert.equal(calls.length, 0)
+  assert.equal(heldItems().length, 0, '读失败尚未入队')
+  await sleep(1800)
+  assert.equal(calls.length, 0)
+  assert.equal(heldItems().length, 1, '恢复后暂存一次')
+  assert.match(heldItems()[0].text, /读恢复/)
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, at: Date.now(), intervals: [{ cycle: 1, startedAt: iso(a0), endedAt: iso(Date.now()) }] }) }))
+  await sleep(1800)
+  const acA = calls.filter((a) => a.sessionId === 's-alice')
+  assert.equal(acA.length, 1)
+  assert.match(acA[0].content[0].text, /读恢复/)
+  assert.equal(heldItems().length, 0)
+
+  // B) outbox 已落群记录，但 held.json rename EBUSY：只重入暂存，不重复写群记录
+  resetAll()
+  writeJson(ROOMS, groupRooms)
+  const b0 = Date.now() - 1000
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: b0 }) }))
+  putOutbox('r7o-hold', '@alice 暂存恢复', iso(b0 + 100))
+  const origRename = fs.renameSync
+  let holdFails = 0
+  fs.renameSync = function (src, dst) {
+    if (String(dst) === HELD) { holdFails++; const e = new Error('simulated EBUSY'); e.code = 'EBUSY'; throw e }
+    return origRename.apply(fs, arguments)
+  }
+  try { await sleep(1800) } finally { fs.renameSync = origRename }
+  assert.ok(holdFails >= 1)
+  assert.equal(calls.length, 0)
+  assert.equal(heldItems().length, 0)
+  assert.equal(fs.existsSync(path.join(dir, 'outbox-pending.json')), true, '已落群但暂存失败的目标要持久化')
+  await sleep(1800)
+  assert.equal(calls.length, 0)
+  const hh = heldItems()
+  assert.equal(hh.length, 1, '恢复后只入队一次')
+  assert.match(hh[0].text, /暂存恢复/)
+  const msgCount = fs.readFileSync(MSGS, 'utf8').trim().split('\n').filter((l) => l.includes('暂存恢复')).length
+  assert.equal(msgCount, 1, '群记录不能重复写')
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, at: Date.now(), intervals: [{ cycle: 1, startedAt: iso(b0), endedAt: iso(Date.now()) }] }) }))
+  await sleep(1800)
+  const acB = calls.filter((a) => a.sessionId === 's-alice')
+  assert.equal(acB.length, 1)
+  assert.match(acB[0].content[0].text, /暂存恢复/)
+  assert.equal(heldItems().length, 0)
+
+  // C) 同 outbox 慢 Bob 不阻塞 Alice 暂存/释放
+  resetAll()
+  writeJson(ROOMS, groupRooms)
+  const c0 = Date.now() - 1000
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: c0 }) }))
+  putOutbox('r7o-bob', '@bob slow', iso(c0 + 100))
+  putOutbox('r7o-alice', '@alice earlier', iso(c0 + 200))
+  let releaseBob = null, bobStarted = false
+  promptHook = async (a) => { if (a.sessionId === 's-bob') { bobStarted = true; await new Promise((r) => { releaseBob = r }) } }
+  await sleep(1800)
+  assert.equal(bobStarted, true, 'Bob prompt 应已挂起')
+  assert.equal(calls.filter((a) => a.sessionId === 's-alice').length, 0, 'Alice 工作期间先暂存')
+  assert.equal(heldItems().length, 1)
+  assert.match(heldItems()[0].text, /earlier/)
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, at: Date.now(), intervals: [{ cycle: 1, startedAt: iso(c0), endedAt: iso(Date.now()) }] }) }))
+  await sleep(1800)
+  const acC = calls.filter((a) => a.sessionId === 's-alice')
+  assert.equal(acC.length, 1, 'Bob 挂起不能阻塞 Alice 释放')
+  assert.match(acC[0].content[0].text, /earlier/)
+  if (releaseBob) releaseBob()
+  await sleep(300)
+  promptHook = null
+})
+
 test('重启恢复：逐条记处理中/终态；已解决行移出批次，中断行写 unknown 不回投', async () => {
   resetAll()
   writeJson(ROOMS, roomOwneralice())
