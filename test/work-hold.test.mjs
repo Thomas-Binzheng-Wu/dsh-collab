@@ -1655,6 +1655,42 @@ test('较早 pending 群投保留账号释放额度，优先于较晚已 held �
   assert.deepEqual(heldItems().map((x) => x.text), ['later'])
 })
 
+
+test('群聊释放接力消息不回写 chain（主人主动发言仍可重置）', async () => {
+  const groupRooms = { rooms: [
+    { id: 'owner-to-alice', name: '私聊', members: [{ kind: 'session', sessionId: 's-alice', label: 'Alice', cwd: home }] },
+    { id: 'g', name: '群聊', members: [
+      { kind: 'session', sessionId: 's-bob', label: 'Bob', alias: 'bob', cwd: home },
+      { kind: 'session', sessionId: 's-alice', label: 'Alice', alias: 'alice', cwd: home },
+    ] },
+  ] }
+  resetAll()
+  writeJson(ROOMS, groupRooms)
+  const outbox = path.join(dir, 'outbox.jsonl')
+  fs.writeFileSync(outbox, '')
+  const chainFile = path.join(dir, 'chain.json')
+  writeJson(chainFile, { g: { hops: 3, at: Date.now() } })
+  const from = Date.now() - 1000
+  writeJson(WORK, workDoc({ alice: working('alice', ['id:alice', 'session:s-alice'], { cycle: 1, startedAt: from }) }))
+  fs.appendFileSync(outbox, JSON.stringify({ id: 'r9-relay-4', room: 'g', from: 'carol', text: '@alice fourth', at: iso(from + 100) }) + '\n')
+  await sleep(1800)
+  assert.deepEqual(heldItems().map((x) => x.text), ['@alice fourth'])
+  fs.appendFileSync(outbox, JSON.stringify({ id: 'r9-relay-5', room: 'g', from: 'carol', text: '@bob fifth', at: iso(from + 200) }) + '\n')
+  await sleep(1800)
+  assert.equal(readJson(chainFile).g.hops, 5)
+  writeJson(WORK, workDoc({ alice: idle('alice', ['id:alice', 'session:s-alice'], { cycle: 1, at: Date.now(), intervals: [{ cycle: 1, startedAt: iso(from), endedAt: iso(Date.now()) }] }) }))
+  await sleep(1800)
+  assert.deepEqual(heldItems(), [])
+  assert.equal(readJson(chainFile).g.hops, 5, '释放第四跳不能把 chain 从 5 退回 4')
+  fs.appendFileSync(outbox, JSON.stringify({ id: 'r9-relay-6', room: 'g', from: 'carol', text: '@bob sixth', at: iso(from + 300) }) + '\n')
+  await sleep(1800)
+  const agentMsgs = fs.readFileSync(MSGS, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((m) => m.kind === 'agent')
+  assert.deepEqual(agentMsgs.map((m) => m.hops), [4, 5, 6])
+  assert.ok(fs.readFileSync(MSGS, 'utf8').includes('链太长'), '第 6 跳应被跳数上限拦住')
+  const promptEnds = calls.map((a) => a.content[0].text.split('\n')[0].split(' ').at(-1))
+  assert.deepEqual(promptEnds, ['fifth', 'fourth'])
+})
+
 test('重启恢复：逐条记处理中/终态；已解决行移出批次，中断行写 unknown 不回投', async () => {
   resetAll()
   writeJson(ROOMS, roomOwneralice())
