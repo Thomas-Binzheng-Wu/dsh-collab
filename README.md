@@ -88,6 +88,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $collabDir 'rooms.json'))) { Copy-It
 - 调用：`<runtimeDir>\node\node.exe <runtimeDir>\lib\cli-entry.js <prompt> --output-format json --approval-mode <approvalMode> [--model …] (--resume <sessionId> | --session-id <新 id>)`（模板里 `approvalMode` 是 `default`，不自动审批；不写 `approvalMode` 时桥按 `default` 处理（不自动审批），只有显式写 `yolo` 才会自动批准全部工具调用（想无人值守自动执行工具再改，风险自负））
 - 配置：复制 [examples/qwen.example.json](examples/qwen.example.json) 到 `~/.dsh/collab/qwen.json`（已有先备份 / 合并，不要覆盖）。**要填**：`targets.primary.workspace`（Qwen 工作区）、`targets.primary.runtimeDir`（Qwen Code Desktop 的 `runtime/qwen-code` 目录）、`targets.primary.agentsFrontCli`（dsh-AgentsFront 的 `agent.mjs` 完整路径）。`sessionId` 留空 = 不固定（各入口分开记在 `qwen-sessions.json`），要固定续聊就填会话 id；`model` / `timeoutMs` / `maxChars` / `maxReplyChars` / `accountId` / `agentName` 按需调。**安全默认**：`approvalMode` 默认 `default`（不写或写 `default` 都不自动审批；显式写 `yolo` 才会自动批准全部工具调用，风险自负），`allowAgents` 为 `false`（只有所有者来源能点名；设 `true` 才允许成员唤起），`agentCooldownMs` 为 `60000`（设 `0` 取消非所有者冷却）。不用 Qwen 桥就跳过这个文件和 `rooms.json` 里的 `qwen` 成员。
 - 会话：配了 `targets.primary.sessionId` → 所有入口固定续聊这一条（每次 `--resume`）；没配则按 `dm:<room>:<from>` / `room:<roomId>` 写 `qwen-sessions.json` 隔离，首轮用 `--session-id`
+- **共享会话提醒**：如果 `targets.primary.sessionId` 配成和 Qwen Code Desktop 正在用的同一个会话，桌面和桥是两个写入者——不要让桌面在桥的 `--resume` 回合进行中写同一会话（会出现旁支、桌面显示滞后）。自动工作钩子只覆盖桥发起的回合（dispatch 前 start、回合结束 `finally` end），感知不到桌面回合；测试时不要在一段仍在进行的桌面回合里手动 `hook end` 触发释放。要彻底隔离，可给桥单独一个 `sessionId`（会失去与桌面的共享上下文）。
 - 自动回传：**私聊**回复由 `agentsFrontCli`（dsh-Agentsfront 的 `agent.mjs`）执行 `to-owner --as <accountId> --urgent`（用户私聊，跳过静默时段）或 `dm-to <来源> --as <accountId>`；**群聊**回复用本插件的 `bin/collab.mjs say --from <agentName>`。回复超过 `maxReplyChars` 按字符安全截断
 - 失败：用户私聊会收到一条「<agentName>自动桥：这次没跑成功：…」提示；日志 `qwen.log` + 房间系统消息；超时等状态未知不会当成功
 
@@ -120,6 +121,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $collabDir 'rooms.json'))) { Copy-It
 - **三个桥**：`dispatchCodex` / `dispatchQwen` / `dispatchAntigravity` 在真正调用 CLI 前 start，整个回合（含回复回送）结束后在 `finally` 里 end；同账号的 start / heartbeat / end 在插件内按账号串行。目标正在 working 时，dispatch 会在**拿目标锁之前**先判暂存（并写 held），不会排在目标锁后面等桥跑完才处理；拿锁后再复查一次。
 - **实现**：所有租约写入都通过 AgentsFront CLI（`presence hook start|heartbeat|end --as … --json`），复用它的锁、严格校验、TTL、并发 lease / cycle 语义。spawn 环境把 `AGENTS_FRONT_COLLAB_DIR` 钉在本插件的 collab 目录（保证 work-state.json 写在本插件读取的位置）、`AGENTS_FRONT_DATA` 指向账号数据目录，并带 `ELECTRON_RUN_AS_NODE=1`（DSH 宿主是 Electron 时用自身运行 CLI；也可用 `node` 指定 node.exe）。失败只记 `work-hooks.log`，不阻断回合或投递；DSH 崩溃等来不及 end 的租约按 TTL 过期后自然变 unknown/可释放。
 - **测试**：`test/auto-hooks.test.mjs` 5 项（账号映射与歧义跳过；桥 start/心跳/end 与 spawn 环境；会话 running/idle、`agent.id` 回退与无关会话不触发；dispose 清理与 CLI 失败容错；插件 apply 的事件订阅与驱动），使用临时 stub CLI，不调用真实 AgentsFront 数据、不写真实 work-state。
+- **已知限制**：自动钩子只跟踪 DSH 的 `agent/status` 会话和本插件发起的桥回合；外部 CLI 自己打开或桌面直接使用的会话不在可见范围。桥回合进行中 lease 会一直持有，因此释放不会与同一个桥的上一个回合重叠；但如果手动 `hook end` 或桌面回合仍在写同一个共享会话，释放回合仍可能与桌面回合并发（既有共享会话限制，见 Qwen 桥一节）。
 
 ## 跟 dsh-Agentsfront / 微信的关系
 
