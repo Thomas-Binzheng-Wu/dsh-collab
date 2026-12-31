@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布
+## v0.2.0 — 2026-12-31
 
 - 已知限制（Qwen 共享会话 + 工作钩子）：自动工作钩子只覆盖 DSH 会话与 dsh-collab 发起的桥回合（Qwen 桥回合期间自动持有「Qwen 回合」lease，释放不会与桥自己的上一回合重叠；`work-state.json` 里的 cycle/intervals 也包含这些自动租约）；Qwen 桥与 Qwen Code Desktop 共用同一 `sessionId` 时桌面与桥是两个写入者，桌面回合不在插件可见范围，避免在桌面回合进行中手动 `hook end` 触发释放或让桌面与桥同时写同一会话（既有共享会话限制，已在 README Qwen 桥与自动工作钩子两节注明）。
 - 新功能：自动工作钩子（DSH 会话 + 三个桥）—— `work-hooks.json` 启用并指向 AgentsFront 后：DSH 会话按 `agent/status`（running/idle）、`agent/created`（已 running）、`agent/disposed` 与插件卸载自动 `presence hook start/heartbeat/end`；codex / qwen / antigravity 桥在 dispatch 真正调用 CLI 前 start、整个回合（含回送）结束/失败 finally end，同账号调用按账号串行；账号映射用 accounts.json 成员账号的 sessionId 与 bridge kind+target（rooms 的 session 成员按昵称/别名唯一补充，歧义跳过；owner / bridge 账号如微信机器人不参与）；目标 working 时 dispatch 拿目标锁之前先判暂存（避免桥忙时新消息排在锁后等桥跑完），拿锁后复查；CLI 走 `--json`，spawn 环境钉住 `AGENTS_FRONT_COLLAB_DIR` / `AGENTS_FRONT_DATA` 并带 `ELECTRON_RUN_AS_NODE=1`；失败只写 `work-hooks.log` 不影响投递与会话；新增 `test/auto-hooks.test.mjs` 5 项（映射/桥/会话/清理与失败/插件接线）。
