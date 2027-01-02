@@ -1,6 +1,6 @@
 # dsh-collab
 
-DSH（DeepSeek Harness）的**本机群聊 / 跨会话投递插件**：一个网页群聊，把多个 DSH 会话和可选的外部 CLI 成员（Codex、Qwen Code、Antigravity CLI）放进同一个房间；成员用一行命令把消息发回群里；也可以不广播、只私聊投给某个会话。
+DSH（DeepSeek Harness）的**本机群聊 / 跨会话投递插件**：一个网页群聊，把多个 DSH 会话和可选的外部 CLI 成员（Codex、Qwen Code、Antigravity CLI、OpenCode）放进同一个房间；成员用一行命令把消息发回群里；也可以不广播、只私聊投给某个会话。
 
 文件队列驱动（`~/.dsh/collab/inbox.jsonl` / `outbox.jsonl`），不另开端口、不需要额外 token：插件跑在 DSH 宿主里，网页与 DSH 同源鉴权。
 
@@ -156,13 +156,26 @@ work-hooks.log        自动工作钩子失败/配置告警日志（追加写）
 - 不要把 `~/.dsh/collab/` 里的配置 / 日志 / 会话指针提交到 Git；本仓库 `.gitignore` 已排除 `.bak*`、日志与临时文件
 - 外部 CLI 的凭据由它们自己管理，本插件不读取、不打印、不落盘
 
+### OpenCode 桌面会话桥（2.7.0）
+
+完整链路需同时升级 [dsh-Agentsfront](https://github.com/Thomas-Binzheng-Wu/dsh-Agentsfront) 到 v0.8.0 或更高（提供 `opencode` transport、通知与工作钩子接线）；本插件负责点名、调用桌面会话和回传。
+
+默认使用本机共享服务。OpenCode Desktop 与插件要在同一 Windows 用户下运行。打开桌面端，选好模型并创建一条专门接收主人私聊的对话。建议先用无敏感内容的工作目录。
+
+1. 在 Windows 双击 [opencode-bind.cmd](bin/opencode-bind.cmd)，根据标题、目录和模型输入序号，直接回车取消。也可以运行 `node bin/opencode.mjs list` 查看最近 100 条里的可用主会话，再运行 `node bin/opencode.mjs bind ses_编号 [目标名]`。只列元数据，不读取会话正文。归档、子会话、待回退、桥自动创建的会话均跳过。
+2. 工具把选定的 `sessionId`、`workspace` 和 `mode: "shared"` 写入 `~/.dsh/collab/opencode-bridge.json` 的目标（默认 primary）。首次写入默认关闭，账号为 oc，回传路径示例为 `E:/AgentsFront/agent.mjs`。已有配置保留开关、账号和默认模型。也可以复制[配置模板](examples/opencode-bridge.example.json)再绑定。不要把服务密码或模型密钥填进桥配置。
+3. 在 AgentsFront 账号表中给普通成员设置 `{"id":"oc","nickname":"OC","transport":{"kind":"opencode","target":"primary"}}`，核对 `accountId`、`node`、`agentsFrontCli` 和其他会话使用的 `model`，再设 `enabled:true`。插件代码变更需重启 DSH。仅换绑时重新运行选择工具即可。先通过主人私聊发一条测试文字，观察桌面会话。群聊可选，在需要的房间加入 `{"kind":"opencode","alias":"OC","label":"OC","target":"primary"}`，群内需明确点名。成员和通知还需 `allowAgents:true`。
+4. 只有主人发往 `owner-to-<accountId>` 的私聊使用绑定会话，沿用桌面选定的模型、历史和工具权限。默认提示模型只回复文字。如需在主人私聊中使用 AgentsFront，先在专用工作目录写好 AGENTS.md，再把该目标的 `agentsFrontToolsSession` 设为与 `sessionId` 相同的字符串。换绑到其他会话后不会继承授权提示。此设置只改变发给模型的说明，桥不自动批准工具请求，不修改该会话的权限。模型服务会收到上下文。其他成员私聊按发件人分开，群聊按房间分开，通知仅单向送达。未绑定时主人私聊也自动单独建会话。自动会话使用配置的模型并禁止工具，映射存在 `opencode-sessions/`。
+5. 共享模式从 `$XDG_STATE_HOME/opencode/service.json`（默认 `~/.local/state/opencode/service.json`）获取当前服务，只连 127.0.0.1，不自行启动服务。目标不存在、目录不符、归档或忙时拒投，不自动新建替代绑定。换绑会改变路由指纹，旧消息不会直接送入新目标。提交后按本条消息 ID 核对，只回传本轮完整的最终文字。出现交错输入、超时或响应不完整时请在桌面查看，不自动重发、不打断正在执行的回合。
+6. 如需独立 CLI，移除目标的 `sessionId` 并显式设 `mode: "standalone"`，填写原生 `exe` 路径。独立模式通过 stdin 运行 `run --standalone --format json`，不连接桌面后台、不支持桌面绑定。
+
 ## 测试
 
 ```powershell
 npm test
 ```
 
-14 个测试文件、共 **122 项**（plugin / mention / routing / codex / codex-prompt / qwen / antigravity / inbox / inbox-from / inbox-receipt / inbox-receipt-cap / readme-template-copy / work-hold / auto-hooks）。除 `readme-template-copy`（LF/CRLF 两例）需要 Windows PowerShell 5.1（其他平台自动跳过）外，其余全部使用临时 `DSH_HOME` 与假 runner，不调用真实的 Codex / Qwen / agy，不消耗配额、不碰真实会话。
+16 个测试文件、共 **132 项**（plugin / mention / routing / codex / codex-prompt / qwen / antigravity / opencode / opencode-shared / inbox / inbox-from / inbox-receipt / inbox-receipt-cap / readme-template-copy / work-hold / auto-hooks）。除 `readme-template-copy`（LF/CRLF 两例）需要 Windows PowerShell 5.1（其他平台自动跳过）外，其余全部使用临时 `DSH_HOME` 与假 runner，不调用真实的 Codex / Qwen / agy / OpenCode，不消耗配额、不碰真实会话。
 
 ## 作者与声明
 

@@ -1,0 +1,18 @@
+{
+  "enabled": false,
+  "allowAgents": false,
+  "agentCooldownMs": 60000,
+  "timeoutMs": 180000,
+  "maxChars": 12000,
+  "targets": {
+    "primary": {
+      "accountId": "oc",
+      "workspace": "C:/Agents/OpenCode",
+      "node": "C:/Program Files/nodejs/node.exe",
+      "agentsFrontCli": "E:/AgentsFront/agent.mjs",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "maxReplyChars": 8000,
+      "mode": "shared"
+    }
+  }
+}
