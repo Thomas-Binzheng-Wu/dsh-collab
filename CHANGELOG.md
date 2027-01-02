@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.3.0 — 2027-01-02
+
+### OpenCode 桌面会话桥（2.7.0）
+
+- **联合发布**：OpenCode 桥完整链路需同时升级 [dsh-Agentsfront](https://github.com/Thomas-Binzheng-Wu/dsh-Agentsfront) 到 **v0.8.0**（新增 `opencode` transport、通知/忙闲识别）；本插件负责点名、调用桌面会话、会话映射与自动回传。
+- 新增 `opencode` 桥（`opencode-bridge.json`，模板 `examples/opencode-bridge.example.json`）：默认共享模式连接 OpenCode 2.7 本机共享服务（只连 127.0.0.1，不自行启动服务）；也可 `mode:"standalone"` 通过 stdin 运行独立 CLI。绑定工具 `bin/opencode.mjs list|bind` 与 `bin/opencode-bind.cmd`：只列最近 100 条可用主会话元数据，跳过归档/子会话/待回退/桥自动创建会话；首次写入默认关闭（账号 `oc`），保留已有开关/账号/模型等设置。
+- 路由与权限边界：只有主人发往 `owner-to-<账号>` 的私聊使用绑定桌面会话（沿用模型、历史与工具权限）；其他成员私聊按发件人、群聊按房间隔离；未绑定时主人私聊也自动单独建会话，自动会话按配置模型并禁用工具。仅当目标 `agentsFrontToolsSession` 显式等于绑定 `sessionId` 时才向模型发送 AgentsFront 使用说明，换绑不继承；桥不自动批准工具请求、不修改会话权限。
+- 安全与输出：只回传本轮完整的最终文字，不转发工具/推理/错误原文；按消息 ID 核对本轮，交错/超时/不完整响应不自动重发、不打断桌面回合；绑定失效、归档、目录不符、忙/有排队、无服务或外部地址均拒投不新建；不打印服务密码/模型密钥。群聊和通知可用；通知仅单向送达。
+- 接入自动工作钩子（`bridge:opencode:<target>`）；README 补充 OpenCode 配置与工具边界；新增 `test/opencode.test.mjs`、`test/opencode-shared.test.mjs`，测试清单 16 个文件共 **132 项**。
+
 ## v0.2.0 — 2026-12-31
 
 - 已知限制（Qwen 共享会话 + 工作钩子）：自动工作钩子只覆盖 DSH 会话与 dsh-collab 发起的桥回合（Qwen 桥回合期间自动持有「Qwen 回合」lease，释放不会与桥自己的上一回合重叠；`work-state.json` 里的 cycle/intervals 也包含这些自动租约）；Qwen 桥与 Qwen Code Desktop 共用同一 `sessionId` 时桌面与桥是两个写入者，桌面回合不在插件可见范围，避免在桌面回合进行中手动 `hook end` 触发释放或让桌面与桥同时写同一会话（既有共享会话限制，已在 README Qwen 桥与自动工作钩子两节注明）。
